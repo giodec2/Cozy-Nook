@@ -1,0 +1,30 @@
+[package]
+name = "cozy-nook"
+version = "0.6.0"
+edition = "2024"
+rust-version = "1.89"
+description = "A local-first 2D and 3D home planner"
+license = "AGPL-3.0-or-later"
+
+[dependencies]
+bevy = { version = "0.18.1", default-features = false, features = ["default_app", "3d_bevy_render", "bevy_winit", "multi_threaded", "x11", "wayland"] }
+bevy_egui = { version = "0.39", default-features = false, features = ["default_fonts", "render", "manage_clipboard", "open_url"] }
+gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }
+directories = "6"
+earcutr = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+java-properties = "2"
+rfd = "0.17.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.10"
+tempfile = "3"
+tobj = "4"
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = "debuginfo"
