@@ -12,23 +12,28 @@ use bevy_egui::{
 
 use crate::{
     catalog::{Catalog, CatalogItem},
-    editor::{Action, Editor, Object, Shelf, Tool},
+    editor::{Action, Editor, Object, Screen, Shelf, Tool},
+    lighting::{self, CeilingMode, GroundStyle},
     plan,
-    scene::{SceneViewport, save_png},
+    scene::{QUALITY_PRESETS, SceneViewport, save_png},
 };
 
 pub(crate) const PAPER: Color32 = Color32::from_rgb(252, 251, 246);
 pub(crate) const INK: Color32 = Color32::from_rgb(31, 47, 39);
 pub(crate) const MUTED: Color32 = Color32::from_rgb(84, 101, 88);
 pub(crate) const ACCENT: Color32 = Color32::from_rgb(44, 102, 79);
-const TINT: Color32 = Color32::from_rgb(226, 238, 222);
-const BORDER: Color32 = Color32::from_rgb(216, 224, 212);
-const WHITE: Color32 = Color32::from_rgb(255, 254, 250);
-const SAND: Color32 = Color32::from_rgb(239, 233, 220);
-const ERROR: Color32 = Color32::from_rgb(143, 57, 48);
+pub(crate) const TINT: Color32 = Color32::from_rgb(226, 238, 222);
+pub(crate) const BORDER: Color32 = Color32::from_rgb(216, 224, 212);
+pub(crate) const WHITE: Color32 = Color32::from_rgb(255, 254, 250);
+pub(crate) const SAND: Color32 = Color32::from_rgb(239, 233, 220);
+pub(crate) const ERROR: Color32 = Color32::from_rgb(143, 57, 48);
 
 pub(crate) fn serif() -> FontFamily {
     FontFamily::Name("editorial".into())
+}
+
+pub(crate) fn draw_home_glyph(painter: &Painter, rect: Rect, color: Color32) {
+    glyph(painter, rect, Icon::Home, color);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -41,8 +46,15 @@ pub(crate) fn draw(
     _main_thread: bevy::ecs::system::NonSendMarker,
     mut photo: ResMut<crate::photo::PhotoJob>,
     mut libraries: ResMut<crate::library_browser::LibraryBrowser>,
+    mut home: ResMut<crate::home::HomeState>,
 ) -> Result {
-    let old_layout = (editor.shelf, editor.full_3d, editor.tool, editor.preview);
+    let old_layout = (
+        editor.screen,
+        editor.shelf,
+        editor.full_3d,
+        editor.tool,
+        editor.preview,
+    );
     let old_selection = editor.selected.clone();
     let old_revision = editor.revision;
     let ctx = contexts.ctx_mut()?;
@@ -58,6 +70,16 @@ pub(crate) fn draw(
         ctx.request_repaint_after(Duration::from_millis(150));
     }
     libraries.poll(ctx, &mut editor, &mut catalog);
+
+    if editor.screen == Screen::Home {
+        viewport.set_visible(false);
+        crate::home::draw(ctx, &mut editor, &mut catalog, &mut home);
+        if editor.screen != old_layout.0 {
+            ctx.request_repaint();
+        }
+        return Ok(());
+    }
+
     let assets_ready = editor
         .project
         .furniture
@@ -69,7 +91,7 @@ pub(crate) fn draw(
                 .is_some_and(|entry| !entry.model.is_empty())
         });
     if !libraries.open {
-        shortcuts(ctx, &mut editor);
+        shortcuts(ctx, &mut editor, &mut catalog);
     }
     if editor.fit_scene {
         editor.fit_scene = false;
@@ -77,16 +99,30 @@ pub(crate) fn draw(
     }
     viewport.set_visible(editor.full_3d || editor.preview);
 
+    if let Some(id) = editor.pending_preview_capture.take()
+        && (editor.full_3d || editor.preview)
+    {
+        crate::scene::capture_preview(&mut commands, &viewport, id);
+    }
+
     egui::TopBottomPanel::top("header")
         .exact_height(68.0)
         .frame(surface().inner_margin(Margin::symmetric(19, 9)))
         .show(ctx, |ui| {
-            header(ui, &mut editor, &viewport, &mut commands, assets_ready)
+            header(
+                ui,
+                &mut editor,
+                &mut catalog,
+                &mut viewport,
+                &mut photo,
+                &mut commands,
+                assets_ready,
+            )
         });
     egui::TopBottomPanel::bottom("footer")
         .exact_height(32.0)
         .frame(surface().inner_margin(Margin::symmetric(16, 5)))
-        .show(ctx, |ui| footer(ui, &mut editor));
+        .show(ctx, |ui| footer(ui, &mut editor, &photo));
     egui::SidePanel::left("tools")
         .exact_width(264.0)
         .resizable(false)
@@ -95,18 +131,11 @@ pub(crate) fn draw(
             left_panel(ui, &mut editor, &catalog, &mut libraries)
         });
     egui::SidePanel::right("inspector")
-        .exact_width(if editor.paint.open { 294. } else { 251. })
+        .exact_width(if editor.paint.open { 294. } else { 258. })
         .resizable(false)
         .frame(surface().inner_margin(Margin::symmetric(14, 14)))
         .show(ctx, |ui| {
-            right_panel(
-                ui,
-                &mut editor,
-                &mut viewport,
-                &mut photo,
-                assets_ready,
-                &catalog,
-            )
+            right_panel(ui, &mut editor, &mut viewport, &catalog)
         });
     egui::CentralPanel::default()
         .frame(Frame::new().fill(PAPER))
@@ -124,13 +153,20 @@ pub(crate) fn draw(
     // even if the pointer stops immediately after release.
     if editor.selected != old_selection
         || editor.revision != old_revision
-        || old_layout != (editor.shelf, editor.full_3d, editor.tool, editor.preview)
+        || old_layout
+            != (
+                editor.screen,
+                editor.shelf,
+                editor.full_3d,
+                editor.tool,
+                editor.preview,
+            )
     {
         ctx.request_repaint();
     }
     libraries.show(ctx, &mut editor, &catalog);
     if editor.confirm.is_some() {
-        confirm_discard(ctx, &mut editor);
+        confirm_discard(ctx, &mut editor, &mut catalog);
     }
     if editor.shortcuts {
         show_shortcuts(ctx, &mut editor.shortcuts);
@@ -214,22 +250,33 @@ fn surface() -> Frame {
     Frame::new().fill(PAPER).stroke(Stroke::new(1.0, BORDER))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn header(
     ui: &mut Ui,
     editor: &mut Editor,
-    viewport: &SceneViewport,
+    catalog: &mut Catalog,
+    viewport: &mut SceneViewport,
+    photo: &mut crate::photo::PhotoJob,
     commands: &mut Commands,
     assets_ready: bool,
 ) {
     ui.horizontal_centered(|ui| {
-        let (logo, _) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::hover());
-        ui.painter().rect_filled(logo, 10, INK);
+        let (logo, logo_resp) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::click());
+        ui.painter()
+            .rect_filled(logo, 10, if logo_resp.hovered() { ACCENT } else { INK });
         glyph(
             ui.painter(),
             logo.shrink(8.0),
             Icon::Home,
             Color32::from_rgb(222, 237, 211),
         );
+        if logo_resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Back to all projects")
+            .clicked()
+        {
+            editor.request_with_catalog(Action::Home, catalog);
+        }
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.label(RichText::new("Cozy Nook").font(FontId::new(28.0, serif())));
@@ -241,32 +288,57 @@ fn header(
             );
         });
         ui.separator();
+        if ui
+            .button("← Projects")
+            .on_hover_text("Browse all locally saved projects")
+            .clicked()
+        {
+            editor.request_with_catalog(Action::Home, catalog);
+        }
         let title = editor.project.name.clone();
-        let short_title = if title.chars().count() > 25 {
-            format!("{}…", title.chars().take(24).collect::<String>())
+        let short_title = if title.chars().count() > 22 {
+            format!("{}…", title.chars().take(21).collect::<String>())
         } else {
             title.clone()
         };
         ui.menu_button(short_title, |ui| {
             for (label, action) in [
+                ("All projects", Action::Home),
                 ("New project", Action::New),
-                ("Open project…", Action::Open),
                 ("Open sample apartment", Action::Example),
             ] {
                 if ui.button(label).clicked() {
                     ui.close();
-                    editor.request(action);
+                    editor.request_with_catalog(action, catalog);
                 }
             }
             ui.separator();
-            if ui.button("Save as…").clicked() {
+            if ui.button("Import plan or bundle…").clicked() {
                 ui.close();
-                editor.save(true);
+                editor.request_with_catalog(Action::Open, catalog);
+            }
+            if ui.button("Export shareable bundle (.nookbundle)…").clicked() {
+                ui.close();
+                editor.export_bundle();
+            }
+            if ui.button("Export plan (.nook)…").clicked() {
+                ui.close();
+                editor.export_nook();
+            }
+            ui.separator();
+            if ui.button("Open renders folder").clicked() {
+                ui.close();
+                if let Err(e) = crate::storage::renders_dir().and_then(|d| {
+                    let _ = std::fs::create_dir_all(&d);
+                    crate::storage::open_path(&d)
+                }) {
+                    editor.notify(e, true);
+                }
             }
         })
         .response
         .on_hover_text(title);
-        ui.add_space(5.0);
+        ui.add_space(4.0);
         if ui
             .add_enabled(editor.can_undo(), Button::new("Undo"))
             .on_hover_text("Ctrl+Z")
@@ -294,30 +366,136 @@ fn header(
                     )
                     .fill(ACCENT),
                 )
-                .on_hover_text("Ctrl+S")
+                .on_hover_text("Save locally to your projects library (Ctrl+S)")
                 .clicked()
             {
                 editor.save(false);
             }
-            if ui
-                .add_enabled(editor.full_3d && assets_ready, Button::new("Export PNG"))
-                .on_disabled_hover_text("Open 3D and load the furniture to export.")
-                .on_hover_text("Open the 3D view to export an image")
-                .clicked()
-            {
-                let path = rfd::FileDialog::new()
-                    .add_filter("PNG image", &["png"])
-                    .set_file_name("Cozy Nook.png")
-                    .save_file()
-                    .map(png_path);
-                if let Some(path) = path {
-                    if save_png(commands, viewport, path.clone()) {
-                        editor.notify(format!("Exporting {}", path.display()), false);
-                    } else {
-                        editor.notify("The 3D viewport is still loading", true);
+
+            // Prominent Render button + quality/options menu
+            ui.menu_button("▾", |ui| {
+                caption(ui, "CYCLES RENDER QUALITY");
+                for (i, (_, label, _, _)) in QUALITY_PRESETS.iter().enumerate() {
+                    ui.selectable_value(&mut viewport.photo_quality, i, *label);
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(assets_ready && !photo.busy(), Button::new("Render & save as…"))
+                    .clicked()
+                {
+                    ui.close();
+                    if !editor.full_3d && !editor.preview {
+                        editor.preview = true;
+                        viewport.set_visible(true);
+                    }
+                    let default_name = format!(
+                        "{}.png",
+                        crate::storage::sanitize_filename(&editor.project.name, "Render")
+                    );
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("PNG image", &["png"])
+                        .set_file_name(&default_name)
+                        .save_file()
+                        .map(png_path)
+                    {
+                        photo.request = Some(path);
+                        editor.notify("Rendering photo with Blender Cycles…", false);
+                    }
+                }
+                if ui
+                    .add_enabled(
+                        (editor.full_3d || editor.preview) && assets_ready,
+                        Button::new("Quick viewport PNG…"),
+                    )
+                    .clicked()
+                {
+                    ui.close();
+                    let default_name = format!(
+                        "{}_viewport.png",
+                        crate::storage::sanitize_filename(&editor.project.name, "Cozy Nook")
+                    );
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("PNG image", &["png"])
+                        .set_file_name(&default_name)
+                        .save_file()
+                        .map(png_path)
+                    {
+                        if save_png(commands, viewport, path.clone()) {
+                            editor.notify(format!("Saving snapshot to {}", path.display()), false);
+                        } else {
+                            editor.notify("The 3D viewport is still loading", true);
+                        }
+                    }
+                }
+                ui.separator();
+                let renders_dir = crate::storage::renders_dir().ok();
+                let folder_btn = ui.button("Open renders folder");
+                let folder_resp = if let Some(dir) = &renders_dir {
+                    folder_btn.on_hover_text(dir.display().to_string())
+                } else {
+                    folder_btn
+                };
+                if folder_resp.clicked() {
+                    ui.close();
+                    if let Err(e) = crate::storage::renders_dir().and_then(|d| {
+                        let _ = std::fs::create_dir_all(&d);
+                        crate::storage::open_path(&d)
+                    }) {
+                        editor.notify(e, true);
+                    }
+                }
+                if let Some(dir) = renders_dir {
+                    ui.label(
+                        RichText::new(dir.display().to_string())
+                            .size(10.5)
+                            .color(MUTED),
+                    );
+                }
+            })
+            .response
+            .on_hover_text("Render quality and export options");
+
+            if photo.busy() {
+                if ui
+                    .add(
+                        Button::new(RichText::new("Cancel render").color(ERROR))
+                            .stroke(Stroke::new(1.0, ERROR)),
+                    )
+                    .on_hover_text("Rendering with Blender Cycles in the background…")
+                    .clicked()
+                {
+                    photo.cancel();
+                }
+            } else {
+                let quality_name = QUALITY_PRESETS[viewport
+                    .photo_quality
+                    .min(QUALITY_PRESETS.len() - 1)]
+                .0;
+                if ui
+                    .add_enabled(
+                        assets_ready,
+                        Button::new(RichText::new("Render").strong().color(INK)).fill(TINT),
+                    )
+                    .on_disabled_hover_text("Wait for furniture meshes to finish loading.")
+                    .on_hover_text(format!(
+                        "Render the current 3D view with Blender Cycles ({quality_name} quality) and auto-save to the Renders folder"
+                    ))
+                    .clicked()
+                {
+                    if !editor.full_3d && !editor.preview {
+                        editor.preview = true;
+                        viewport.set_visible(true);
+                    }
+                    match photo.start_auto_render(&editor.project.name) {
+                        Ok(_) => editor.notify(
+                            format!("Rendering ({quality_name}) with Blender Cycles…"),
+                            false,
+                        ),
+                        Err(e) => editor.notify(e, true),
                     }
                 }
             }
+
             ui.separator();
             if ui
                 .add(Button::selectable(editor.full_3d, "3D  Orbit"))
@@ -348,7 +526,7 @@ fn png_path(path: PathBuf) -> PathBuf {
     }
 }
 
-fn footer(ui: &mut Ui, editor: &mut Editor) {
+fn footer(ui: &mut Ui, editor: &mut Editor, photo: &crate::photo::PhotoJob) {
     ui.horizontal_centered(|ui| {
         ui.label(RichText::new(editor.tool.label()).color(ACCENT).strong());
         ui.separator();
@@ -361,7 +539,7 @@ fn footer(ui: &mut Ui, editor: &mut Editor) {
         } else if let Some((message, error, _)) = editor
             .status
             .as_ref()
-            .filter(|(_, error, at)| *error || at.elapsed() < Duration::from_secs(8))
+            .filter(|(_, error, at)| *error || at.elapsed() < Duration::from_secs(10))
         {
             ui.label(
                 RichText::new(message)
@@ -379,6 +557,17 @@ fn footer(ui: &mut Ui, editor: &mut Editor) {
                 .color(MUTED)
                 .size(12.0),
             );
+        }
+        if let Some(last) = &photo.last_render {
+            ui.add_space(6.0);
+            if ui
+                .small_button("Open last render")
+                .on_hover_text(format!("{}", last.display()))
+                .clicked()
+                && let Err(e) = crate::storage::open_path(last)
+            {
+                editor.notify(e, true);
+            }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui.small_button("Shortcuts").clicked() {
@@ -772,6 +961,7 @@ fn materials(ui: &mut Ui, editor: &mut Editor) {
                                     anchor: room.interior(),
                                     name: format!("Room {}", i + 1),
                                     floor: color,
+                                    ceiling: crate::model::default_ceiling_color(),
                                 });
                             }
                         }
@@ -787,8 +977,6 @@ fn right_panel(
     ui: &mut Ui,
     editor: &mut Editor,
     viewport: &mut SceneViewport,
-    photo: &mut crate::photo::PhotoJob,
-    assets_ready: bool,
     catalog: &Catalog,
 ) {
     if crate::paint_ui::panel(ui, editor, catalog) {
@@ -818,47 +1006,142 @@ fn right_panel(
         ui.add_space(9.0);
         ui.separator();
     } else {
-        caption(ui, "3D VIEW");
-        ui.checkbox(&mut viewport.show_walls, "Show walls");
-        ui.add(
-            egui::Slider::new(&mut viewport.sun_angle, -180.0..=180.0)
-                .text("Sun")
-                .suffix("°"),
-        );
+        caption(ui, "SKY & LIGHTING");
         ui.horizontal_wrapped(|ui| {
-            if photo.busy() {
-                if ui.button("Cancel photo render").clicked() {
-                    photo.cancel();
-                }
-            } else {
-                egui::ComboBox::from_id_salt("photo_quality")
-                    .selected_text(["Draft", "Fine", "Print"][viewport.photo_quality])
-                    .width(63.)
-                    .show_ui(ui, |ui| {
-                        for (i, label) in ["Draft · 800 px", "Fine · 1600 px", "Print · 2400 px"]
-                            .into_iter()
-                            .enumerate()
-                        {
-                            ui.selectable_value(&mut viewport.photo_quality, i, label);
-                        }
-                    });
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            for (label, hour) in lighting::TIME_PRESETS {
+                let active = (editor.project.environment.time_of_day - hour).abs() < 0.45;
                 if ui
-                    .add_enabled(assets_ready, Button::new("Render photo…"))
-                    .on_disabled_hover_text(
-                        "Load the furniture used in this plan to render a photo.",
-                    )
-                    .on_hover_text("Path-trace a still using local Blender Cycles")
+                    .add(Button::selectable(active, RichText::new(label).size(12.0)))
                     .clicked()
-                    && let Some(path) = rfd::FileDialog::new()
-                        .add_filter("PNG photo", &["png"])
-                        .set_file_name("Interior.png")
-                        .save_file()
                 {
-                    photo.request = Some(png_path(path));
-                    editor.notify("Rendering photo with Blender Cycles…", false);
+                    editor.edit(|p| {
+                        p.environment.time_of_day = hour;
+                        Ok(())
+                    });
                 }
             }
         });
+        let mut tod = editor.project.environment.time_of_day;
+        let tod_label = lighting::format_time(tod);
+        let tod_resp = ui.add(
+            egui::Slider::new(&mut tod, 0.0..=24.0)
+                .text("Time")
+                .custom_formatter(|v, _| lighting::format_time(v as f32)),
+        );
+        if tod_resp.changed() {
+            editor.project.environment.time_of_day = tod;
+            editor.revision += 1;
+        }
+        if tod_resp.drag_stopped() {
+            let target = tod;
+            editor.edit(|p| {
+                p.environment.time_of_day = target;
+                Ok(())
+            });
+        }
+        let mut az = editor.project.environment.sun_azimuth;
+        let az_resp = ui.add(
+            egui::Slider::new(&mut az, -180.0..=180.0)
+                .text("Sun")
+                .suffix("°"),
+        );
+        if az_resp.changed() {
+            editor.project.environment.sun_azimuth = az;
+            editor.revision += 1;
+        }
+        if az_resp.drag_stopped() {
+            let target = az;
+            editor.edit(|p| {
+                p.environment.sun_azimuth = target;
+                Ok(())
+            });
+        }
+        let mut lights_on = editor.project.environment.lights_on;
+        if ui
+            .checkbox(&mut lights_on, format!("Interior lights ({tod_label})"))
+            .on_hover_text("Toggle all practical lamp fixtures in 3D and Cycles renders")
+            .changed()
+        {
+            editor.edit(|p| {
+                p.environment.lights_on = lights_on;
+                Ok(())
+            });
+        }
+
+        ui.add_space(5.0);
+        caption(ui, "GROUND & ARCHITECTURE");
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Ground").size(12.5).color(MUTED));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                egui::ComboBox::from_id_salt("ground_style")
+                    .selected_text(editor.project.environment.ground.label())
+                    .width(128.0)
+                    .show_ui(ui, |ui| {
+                        for style in GroundStyle::ALL {
+                            if ui
+                                .selectable_label(
+                                    editor.project.environment.ground == style,
+                                    style.label(),
+                                )
+                                .clicked()
+                            {
+                                editor.edit(|p| {
+                                    p.environment.ground = style;
+                                    Ok(())
+                                });
+                            }
+                        }
+                    });
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Ceilings").size(12.5).color(MUTED));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                for mode in CeilingMode::ALL.into_iter().rev() {
+                    let selected = editor.project.environment.ceilings && viewport.ceiling_mode == mode
+                        || (!editor.project.environment.ceilings && mode == CeilingMode::Hide);
+                    if ui
+                        .add(Button::selectable(selected, RichText::new(mode.label()).size(12.0)))
+                        .on_hover_text(match mode {
+                            CeilingMode::Auto => "Automatically show ceilings at eye-level and hide from above",
+                            CeilingMode::Show => "Always show room ceilings",
+                            CeilingMode::Hide => "Hide ceilings for an open dollhouse view",
+                        })
+                        .clicked()
+                    {
+                        viewport.ceiling_mode = mode;
+                        let enable = mode != CeilingMode::Hide;
+                        if editor.project.environment.ceilings != enable {
+                            editor.edit(|p| {
+                                p.environment.ceilings = enable;
+                                Ok(())
+                            });
+                        }
+                    }
+                }
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut viewport.show_walls, "Walls");
+            let mut baseboards = editor.project.environment.baseboards;
+            if ui.checkbox(&mut baseboards, "Baseboards").changed() {
+                editor.edit(|p| {
+                    p.environment.baseboards = baseboards;
+                    Ok(())
+                });
+            }
+            let mut crown = editor.project.environment.crown_molding;
+            if ui.checkbox(&mut crown, "Crown trim").changed() {
+                editor.edit(|p| {
+                    p.environment.crown_molding = crown;
+                    Ok(())
+                });
+            }
+        });
+
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             if ui.button("Fit camera").clicked() {
                 viewport.reset();
@@ -873,13 +1156,6 @@ fn right_panel(
                 viewport.inside(room);
             }
         });
-        ui.label(
-            RichText::new(
-                "Click to select, then drag to move. Left-drag to orbit. Right-drag to pan.",
-            )
-            .size(12.0)
-            .color(MUTED),
-        );
         ui.separator();
     }
     egui::ScrollArea::vertical()
@@ -896,7 +1172,7 @@ fn right_panel(
                 selection_actions(ui, editor);
             } else if editor.draft.is_some() {
                 crate::paint_ui::launch(ui, editor, catalog);
-                object_inspector(ui, editor);
+                object_inspector(ui, editor, catalog);
             } else {
                 if matches!(editor.tool, Tool::Room | Tool::Wall) {
                     tool_inspector(ui, editor);
@@ -1193,7 +1469,7 @@ fn tool_inspector(ui: &mut Ui, editor: &mut Editor) {
     }
 }
 
-fn object_inspector(ui: &mut Ui, editor: &mut Editor) {
+fn object_inspector(ui: &mut Ui, editor: &mut Editor, catalog: &Catalog) {
     let Some(draft) = editor.draft.as_mut() else {
         return;
     };
@@ -1215,6 +1491,7 @@ fn object_inspector(ui: &mut Ui, editor: &mut Editor) {
                     .desired_width(f32::INFINITY),
             );
             color_edit(ui, "Floor finish", &mut style.floor);
+            color_edit(ui, "Ceiling colour", &mut style.ceiling);
             ui.label(
                 RichText::new(
                     "Drag this room to move it with its furniture. Drag a wall to resize it.",
@@ -1273,6 +1550,54 @@ fn object_inspector(ui: &mut Ui, editor: &mut Editor) {
             }
         }
         Object::Furniture(item) => {
+            let entry = catalog.get(&item.asset);
+            if let Some(mut cfg) = lighting::effective_lamp(item, entry) {
+                caption(ui, "LIGHTING");
+                let mut changed = false;
+                if ui.checkbox(&mut cfg.enabled, "Lamp switched on").changed() {
+                    changed = true;
+                    immediate = true;
+                }
+                if cfg.enabled {
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut cfg.intensity, 0.1..=3.5)
+                                .text("Brightness")
+                                .fixed_decimals(2),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    ui.horizontal(|ui| {
+                        let [r, g, b] = lighting::kelvin_to_srgb(cfg.warmth);
+                        let swatch = Color32::from_rgb(
+                            (r * 255.0) as u8,
+                            (g * 255.0) as u8,
+                            (b * 255.0) as u8,
+                        );
+                        let (dot, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                        ui.painter().circle_filled(dot.center(), 6.0, swatch);
+                        ui.painter()
+                            .circle_stroke(dot.center(), 6.0, Stroke::new(1.0, BORDER));
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut cfg.warmth, 1800.0..=6500.0)
+                                    .step_by(50.0)
+                                    .text("Warmth")
+                                    .suffix(" K"),
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    });
+                }
+                if changed {
+                    item.light = Some(cfg);
+                }
+                ui.separator();
+            }
             caption(ui, "SIZE");
             metres(ui, "Width", &mut item.width, 0.01..=30.0);
             metres(ui, "Depth", &mut item.depth, 0.01..=30.0);
@@ -1386,7 +1711,7 @@ pub(crate) fn editing_text(ctx: &egui::Context) -> bool {
         .is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
 }
 
-fn shortcuts(ctx: &egui::Context, editor: &mut Editor) {
+fn shortcuts(ctx: &egui::Context, editor: &mut Editor, catalog: &mut Catalog) {
     if editor.confirm.is_some() {
         return;
     }
@@ -1420,8 +1745,8 @@ fn shortcuts(ctx: &egui::Context, editor: &mut Editor) {
                 Key::S => {
                     editor.save(m.shift);
                 }
-                Key::O => editor.request(Action::Open),
-                Key::N => editor.request(Action::New),
+                Key::O => editor.request_with_catalog(Action::Open, catalog),
+                Key::N => editor.request_with_catalog(Action::New, catalog),
                 _ if editing_text(ctx) => {}
                 Key::A => editor.select_all(),
                 Key::C => editor.copy(),
@@ -1486,7 +1811,7 @@ fn shortcuts(ctx: &egui::Context, editor: &mut Editor) {
     }
 }
 
-fn confirm_discard(ctx: &egui::Context, editor: &mut Editor) {
+fn confirm_discard(ctx: &egui::Context, editor: &mut Editor, catalog: &mut Catalog) {
     egui::Modal::new(egui::Id::new("unsaved")).show(ctx, |ui| {
         ui.heading("Save your changes?");
         ui.label("The current project has unsaved edits.");
@@ -1498,7 +1823,7 @@ fn confirm_discard(ctx: &egui::Context, editor: &mut Editor) {
             if ui.button("Discard").clicked()
                 && let Some(action) = editor.confirm.take()
             {
-                editor.perform(action);
+                editor.perform(action, Some(catalog));
             }
             if ui
                 .add(Button::new(RichText::new("Save project").color(WHITE)).fill(ACCENT))
@@ -1506,7 +1831,7 @@ fn confirm_discard(ctx: &egui::Context, editor: &mut Editor) {
                 && editor.save(false)
                 && let Some(action) = editor.confirm.take()
             {
-                editor.perform(action);
+                editor.perform(action, Some(catalog));
             }
         });
     });
@@ -1672,7 +1997,11 @@ mod command_tests {
         let id = e.project.furniture[0].id;
         e.select(Some(Selection::Furniture(id)));
         let original = e.project.clone();
-        let press = |key, mods, e: &mut Editor| {
+        let mut catalog = Catalog {
+            items: Vec::new(),
+            generation: 0,
+        };
+        let mut press = |key, mods, e: &mut Editor| {
             let event = egui::Event::Key {
                 key,
                 physical_key: Some(key),
@@ -1694,7 +2023,7 @@ mod command_tests {
                     ],
                     ..Default::default()
                 },
-                |ctx| shortcuts(ctx, e),
+                |ctx| shortcuts(ctx, e, &mut catalog),
             );
         };
         let cmd = egui::Modifiers::COMMAND;

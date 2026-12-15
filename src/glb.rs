@@ -235,6 +235,7 @@ pub fn decode(bytes: &[u8], name: &str) -> Result<ImportedLibrary, String> {
         license: String::new(),
         preview: None,
         model,
+        light_sources: Vec::new(),
     };
     Ok(ImportedLibrary {
         id,

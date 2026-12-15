@@ -83,17 +83,25 @@ impl Object {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Screen {
+    Home,
+    Editor,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Shelf {
     Build,
     Furnish,
     Materials,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum Action {
+    Home,
     New,
     Example,
     Open,
+    OpenLocal(String),
     Quit,
 }
 
@@ -137,6 +145,7 @@ pub(crate) enum Gesture {
 
 #[derive(Resource)]
 pub(crate) struct Editor {
+    pub screen: Screen,
     pub project: Project,
     pub rooms: Vec<RoomFace>,
     pub context_room: Option<usize>,
@@ -176,6 +185,9 @@ pub(crate) struct Editor {
     pub shortcuts: bool,
     pub fonts_ready: bool,
     pub quit: bool,
+    pub local_id: Option<String>,
+    pub library_dirty: bool,
+    pub pending_preview_capture: Option<String>,
     pub(crate) filename: Option<PathBuf>,
     saved_revision: u64,
     history: VecDeque<(u64, Project)>,
@@ -194,6 +206,7 @@ impl Default for Editor {
 impl Editor {
     pub fn new(project: Project) -> Self {
         Self {
+            screen: Screen::Editor,
             rooms: project.faces(),
             context_room: None,
             sample: project.clone(),
@@ -233,6 +246,9 @@ impl Editor {
             shortcuts: false,
             fonts_ready: false,
             quit: false,
+            local_id: None,
+            library_dirty: true,
+            pending_preview_capture: None,
             filename: None,
             saved_revision: 0,
             history: VecDeque::new(),
@@ -361,6 +377,7 @@ impl Editor {
                             anchor: room.interior(),
                             name: format!("Room {}", i + 1),
                             floor: self.project.floor,
+                            ceiling: crate::model::default_ceiling_color(),
                         }),
                     room.rectangular_size(),
                 ))
@@ -795,29 +812,127 @@ impl Editor {
 
     pub fn request(&mut self, action: Action) {
         self.cancel_gesture();
-        if self.dirty() {
+        if self.screen == Screen::Editor && self.dirty() {
             self.confirm = Some(action);
         } else {
-            self.perform(action);
+            self.perform(action, None);
         }
     }
 
-    pub fn perform(&mut self, action: Action) {
+    pub fn request_with_catalog(&mut self, action: Action, catalog: &mut Catalog) {
+        self.cancel_gesture();
+        if self.screen == Screen::Editor && self.dirty() {
+            self.confirm = Some(action);
+        } else {
+            self.perform(action, Some(catalog));
+        }
+    }
+
+    pub fn perform(&mut self, action: Action, catalog: Option<&mut Catalog>) {
         match action {
-            Action::New => self.open_document(Project::default(), None),
-            Action::Example => self.open_document(self.sample.clone(), None),
+            Action::Home => {
+                self.cancel_gesture();
+                self.paint.open = false;
+                self.screen = Screen::Home;
+                self.library_dirty = true;
+            }
+            Action::New => {
+                self.open_document(Project::default(), None);
+                self.local_id = None;
+                self.screen = Screen::Editor;
+            }
+            Action::Example => {
+                self.open_document(self.sample.clone(), None);
+                self.local_id = None;
+                self.screen = Screen::Editor;
+            }
+            Action::OpenLocal(id) => {
+                let result = crate::storage::projects_dir()
+                    .and_then(|dir| crate::storage::load_local_project_in(&dir, &id));
+                match result {
+                    Ok(project) => {
+                        self.open_document(project, None);
+                        self.local_id = Some(id);
+                        self.screen = Screen::Editor;
+                    }
+                    Err(error) => self.notify(error, true),
+                }
+            }
             Action::Open => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Cozy Nook project", &["nook"])
+                    .add_filter("Cozy Nook files", &["nookbundle", "nook"])
+                    .add_filter("Cozy Nook bundle", &["nookbundle"])
+                    .add_filter("Cozy Nook plan", &["nook"])
                     .pick_file()
                 {
-                    match Project::load(&path) {
-                        Ok(project) => self.open_document(project, Some(path)),
-                        Err(error) => self.notify(error, true),
-                    }
+                    self.open_external_path(&path, catalog);
                 }
             }
             Action::Quit => self.quit = true,
+        }
+    }
+
+    pub fn open_external_path(&mut self, path: &std::path::Path, catalog: Option<&mut Catalog>) {
+        let is_bundle = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("nookbundle") || e.eq_ignore_ascii_case("zip"));
+        if is_bundle {
+            let result = crate::storage::libraries_dir()
+                .and_then(|libs| crate::bundle::import_bundle(path, &libs));
+            match result {
+                Ok(imported) => {
+                    if let Some(cat) = catalog {
+                        for lib in imported.libraries {
+                            cat.install(lib);
+                        }
+                    }
+                    let saved = crate::storage::projects_dir().and_then(|dir| {
+                        crate::storage::save_local_project_in(
+                            &dir,
+                            None,
+                            &imported.project,
+                            imported.preview_png.as_deref(),
+                        )
+                    });
+                    self.open_document(imported.project, None);
+                    if let Ok(summary) = saved {
+                        self.local_id = Some(summary.meta.id);
+                        self.library_dirty = true;
+                    }
+                    self.screen = Screen::Editor;
+                    let note = if imported.installed_assets > 0 {
+                        format!(
+                            "Bundle imported ({} furniture {} installed)",
+                            imported.installed_assets,
+                            if imported.installed_assets == 1 {
+                                "piece"
+                            } else {
+                                "pieces"
+                            }
+                        )
+                    } else {
+                        "Bundle imported and saved locally".into()
+                    };
+                    self.notify(note, false);
+                }
+                Err(error) => self.notify(error, true),
+            }
+        } else {
+            match Project::load(path) {
+                Ok(project) => {
+                    let saved = crate::storage::projects_dir().and_then(|dir| {
+                        crate::storage::save_local_project_in(&dir, None, &project, None)
+                    });
+                    self.open_document(project, None);
+                    if let Ok(summary) = saved {
+                        self.local_id = Some(summary.meta.id);
+                        self.library_dirty = true;
+                    }
+                    self.screen = Screen::Editor;
+                    self.notify("Plan imported to your local library", false);
+                }
+                Err(error) => self.notify(error, true),
+            }
         }
     }
 
@@ -827,6 +942,7 @@ impl Editor {
         self.paint.picked = None;
         self.project = project;
         self.filename = path;
+        self.local_id = None;
         self.history.clear();
         self.future.clear();
         self.sequence += 1;
@@ -852,37 +968,150 @@ impl Editor {
         })
     }
 
-    pub fn save(&mut self, save_as: bool) -> bool {
+    fn prepare_for_save(&mut self) -> bool {
         if matches!(
             self.gesture,
             Some(Gesture::Move { .. } | Gesture::Transform(_))
         ) {
             self.finish_move();
         }
-        if !self.apply_draft() || !self.commit_name() {
+        self.apply_draft() && self.commit_name()
+    }
+
+    /// Save locally into Cozy Nook's managed project library without opening a file picker.
+    /// Pass `export_as = true` (e.g. `Ctrl+Shift+S`) to export a standalone `.nook` file.
+    pub fn save(&mut self, export_as: bool) -> bool {
+        if !self.prepare_for_save() {
             return false;
         }
-        let path = if save_as || self.filename.is_none() {
-            rfd::FileDialog::new()
-                .add_filter("Cozy Nook project", &["nook"])
-                .set_file_name("My floor plan.nook")
-                .save_file()
-                .map(|path| {
-                    if path.extension().is_none() {
-                        path.with_extension("nook")
-                    } else {
-                        path
-                    }
-                })
-        } else {
-            self.filename.clone()
+        if export_as {
+            return self.export_nook();
+        }
+        if let Some(path) = self.filename.clone().filter(|_| self.local_id.is_none()) {
+            return match self.project.save(&path) {
+                Ok(()) => {
+                    self.saved_revision = self.document_revision;
+                    self.notify("Project saved", false);
+                    true
+                }
+                Err(error) => {
+                    self.notify(error, true);
+                    false
+                }
+            };
+        }
+        let thumb = crate::storage::render_plan_thumbnail(&self.project);
+        let result = crate::storage::projects_dir().and_then(|dir| {
+            crate::storage::save_local_project_in(
+                &dir,
+                self.local_id.as_deref(),
+                &self.project,
+                Some(&thumb),
+            )
+        });
+        match result {
+            Ok(saved) => {
+                let id = saved.meta.id;
+                self.local_id = Some(id.clone());
+                self.pending_preview_capture = Some(id);
+                self.saved_revision = self.document_revision;
+                self.library_dirty = true;
+                self.notify("Project saved", false);
+                true
+            }
+            Err(error) => {
+                self.notify(error, true);
+                false
+            }
+        }
+    }
+
+    pub fn export_nook(&mut self) -> bool {
+        if !self.prepare_for_save() {
+            return false;
+        }
+        let default_name = format!(
+            "{}.nook",
+            crate::storage::sanitize_filename(&self.project.name, "My floor plan")
+        );
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Cozy Nook plan", &["nook"])
+            .set_file_name(&default_name)
+            .save_file()
+            .map(|p| {
+                if p.extension().is_none() {
+                    p.with_extension("nook")
+                } else {
+                    p
+                }
+            })
+        else {
+            return false;
         };
-        let Some(path) = path else { return false };
         match self.project.save(&path) {
             Ok(()) => {
-                self.filename = Some(path);
-                self.saved_revision = self.document_revision;
-                self.notify("Project saved", false);
+                self.notify(format!("Exported {}", path.display()), false);
+                true
+            }
+            Err(error) => {
+                self.notify(error, true);
+                false
+            }
+        }
+    }
+
+    pub fn export_bundle(&mut self) -> bool {
+        if !self.prepare_for_save() {
+            return false;
+        }
+        let default_name = format!(
+            "{}.nookbundle",
+            crate::storage::sanitize_filename(&self.project.name, "My floor plan")
+        );
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Cozy Nook bundle", &["nookbundle"])
+            .set_file_name(&default_name)
+            .save_file()
+            .map(|p| {
+                if p.extension().is_none() {
+                    p.with_extension("nookbundle")
+                } else {
+                    p
+                }
+            })
+        else {
+            return false;
+        };
+        let preview = self
+            .local_id
+            .as_deref()
+            .and_then(|id| {
+                crate::storage::projects_dir()
+                    .ok()
+                    .and_then(|dir| std::fs::read(dir.join(id).join("preview.png")).ok())
+            })
+            .unwrap_or_else(|| crate::storage::render_plan_thumbnail(&self.project));
+        let result = crate::storage::libraries_dir().and_then(|libs| {
+            crate::bundle::export_bundle(&self.project, &libs, Some(&preview), &path)
+        });
+        match result {
+            Ok(report) => {
+                let mut msg = format!("Bundle exported to {}", path.display());
+                if report.embedded_count > 0 {
+                    msg.push_str(&format!(
+                        " · {} custom {} included",
+                        report.embedded_count,
+                        if report.embedded_count == 1 {
+                            "asset"
+                        } else {
+                            "assets"
+                        }
+                    ));
+                }
+                if !report.missing_assets.is_empty() {
+                    msg.push_str(&format!(" · {} unavailable", report.missing_assets.len()));
+                }
+                self.notify(msg, false);
                 true
             }
             Err(error) => {

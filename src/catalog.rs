@@ -36,6 +36,7 @@ pub struct CatalogItem {
     pub license: String,
     pub preview: Option<Vec<u8>>,
     pub model: Vec<ModelPart>,
+    pub light_sources: Vec<crate::lighting::LightSource>,
 }
 
 pub struct ModelPart {
@@ -183,6 +184,14 @@ impl Default for Catalog {
                 license: "AGPL-3.0-or-later".into(),
                 preview: Some(preview.to_vec()),
                 model: Vec::new(),
+                light_sources: if id == "floor-lamp" {
+                    vec![crate::lighting::LightSource {
+                        local: [0.0, 0.86, 0.0],
+                        diameter: 0.08,
+                    }]
+                } else {
+                    Vec::new()
+                },
             },
         );
         let mut items = decode(include_bytes!("../assets/scopia/interiors.sh3f"))
@@ -199,6 +208,27 @@ impl Default for Catalog {
             generation: 0,
         }
     }
+}
+
+pub(crate) fn bundled_scopia_ids() -> HashSet<String> {
+    static IDS: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::new(|| {
+        let mut zip = ZipArchive::new(Cursor::new(
+            include_bytes!("../assets/scopia/interiors.sh3f").as_slice(),
+        ))
+        .expect("bundled scopia archive");
+        let mut props = Vec::new();
+        zip.by_name(CATALOG_FILE)
+            .expect("bundled catalog")
+            .read_to_end(&mut props)
+            .expect("bundled catalog bytes");
+        java_properties::read(Cursor::new(props))
+            .expect("bundled catalog properties")
+            .keys()
+            .filter_map(|k| k.strip_prefix("name#")?.parse::<u32>().ok())
+            .map(|n| format!("scopia:{n}"))
+            .collect()
+    });
+    IDS.clone()
 }
 
 impl Catalog {
@@ -237,6 +267,7 @@ impl Catalog {
                     "Bedroom".into()
                 },
                 floor: plan.floor,
+                ceiling: crate::model::default_ceiling_color(),
             });
         }
         plan
@@ -423,7 +454,7 @@ impl<R: Read + Seek> ArchiveAssets<R> {
     }
 }
 
-fn decode(bytes: &[u8]) -> Result<ImportedLibrary, String> {
+pub(crate) fn decode(bytes: &[u8]) -> Result<ImportedLibrary, String> {
     let id = format!("{:x}", Sha256::digest(bytes));
     decode_source(Cursor::new(bytes), id, None)
 }
@@ -491,7 +522,10 @@ fn decode_source(
         return Err(format!("No OBJ furniture could be imported. {detail}"));
     }
 
-    if id == "scopia" || id == crate::packages::SCOPIA_HASH {
+    let is_scopia_subset = properties
+        .get("cozyNookScopiaSubset")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+    if id == "scopia" || id == crate::packages::SCOPIA_HASH || is_scopia_subset {
         for item in &mut items {
             item.id = format!("scopia:{}", item.id.rsplit(':').next().unwrap());
             crate::packages::apply_catalogue_labels(item);
@@ -503,6 +537,57 @@ fn decode_source(
         skipped: indexes.len() - items.len(),
         items,
     })
+}
+
+fn parse_sh3d_lights(
+    properties: &HashMap<String, String>,
+    index: u32,
+    width_m: f64,
+    depth_m: f64,
+    height_m: f64,
+) -> Vec<crate::lighting::LightSource> {
+    let parse_list = |key: &str| -> Vec<f64> {
+        properties
+            .get(&format!("{key}#{index}"))
+            .map(|s| {
+                s.split_whitespace()
+                    .filter_map(|v| v.parse::<f64>().ok())
+                    .filter(|v| v.is_finite())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let xs = parse_list("lightSourceX");
+    let ys = parse_list("lightSourceY");
+    let zs = parse_list("lightSourceZ");
+    if xs.is_empty() || xs.len() != ys.len() || xs.len() != zs.len() {
+        return Vec::new();
+    }
+    let diams = parse_list("lightSourceDiameter");
+    let (w_cm, d_cm, h_cm) = (width_m * 100.0, depth_m * 100.0, height_m * 100.0);
+    if w_cm <= 1e-4 || d_cm <= 1e-4 || h_cm <= 1e-4 {
+        return Vec::new();
+    }
+    xs.into_iter()
+        .zip(ys)
+        .zip(zs)
+        .enumerate()
+        .map(|(i, ((sx, sy), sz))| {
+            let diam_cm = diams
+                .get(i)
+                .copied()
+                .or_else(|| diams.first().copied())
+                .unwrap_or(6.0);
+            crate::lighting::LightSource {
+                local: [
+                    ((sx / w_cm) - 0.5).clamp(-0.6, 0.6) as f32,
+                    (sz / h_cm).clamp(0.02, 1.05) as f32,
+                    (0.5 - (sy / d_cm)).clamp(-0.6, 0.6) as f32,
+                ],
+                diameter: ((diam_cm / 100.0) as f32).clamp(0.02, 0.4),
+            }
+        })
+        .collect()
 }
 
 fn read_item(
@@ -552,6 +637,7 @@ fn read_item(
     let preview = property("icon")
         .and_then(|icon| archive_path("", icon))
         .and_then(|icon| archive.image(&icon, 1024));
+    let light_sources = parse_sh3d_lights(properties, index, width, depth, height);
     Ok(CatalogItem {
         id: format!("sh3f:{library}:{index}"),
         name,
@@ -571,6 +657,7 @@ fn read_item(
             .into(),
         preview,
         model,
+        light_sources,
     })
 }
 

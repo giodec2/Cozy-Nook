@@ -845,6 +845,7 @@ fn piece(item: &CatalogItem, id: u64, position: Point, rotation: f64) -> Furnitu
         height: item.height,
         rotation,
         color: item.color,
+        light: None,
     }
 }
 
@@ -1523,6 +1524,7 @@ mod gesture_tests {
                 elevation: 0.,
                 pose: Default::default(),
                 color: [100; 3],
+                light: None,
             });
         }
         let mut editor = Editor::new(p.clone());

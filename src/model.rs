@@ -169,6 +169,12 @@ pub struct Furniture {
     #[serde(default)]
     pub pose: crate::pose::Pose,
     pub color: [u8; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<crate::lighting::LampConfig>,
+}
+
+pub fn default_ceiling_color() -> [u8; 3] {
+    crate::lighting::DEFAULT_CEILING_COLOR
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -176,6 +182,8 @@ pub struct RoomStyle {
     pub anchor: Point,
     pub name: String,
     pub floor: [u8; 3],
+    #[serde(default = "default_ceiling_color")]
+    pub ceiling: [u8; 3],
 }
 
 #[derive(Clone, Debug)]
@@ -246,6 +254,11 @@ pub struct Project {
     pub openings: Vec<Opening>,
     pub furniture: Vec<Furniture>,
     pub floor: [u8; 3],
+    #[serde(
+        default,
+        skip_serializing_if = "crate::lighting::Environment::is_default"
+    )]
+    pub environment: crate::lighting::Environment,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -263,6 +276,7 @@ impl Default for Project {
             openings: Vec::new(),
             furniture: Vec::new(),
             floor: [222, 191, 155],
+            environment: Default::default(),
         }
     }
 }
@@ -377,6 +391,7 @@ impl Project {
                 height,
                 rotation,
                 color,
+                light: None,
             });
         }
         project
@@ -656,6 +671,9 @@ impl Project {
                 return Err("Two openings overlap on the same wall.".into());
             }
         }
+        if !self.environment.valid() {
+            return Err("Invalid environment or lighting settings.".into());
+        }
         for item in &self.furniture {
             if !(0.0..=100.0).contains(&item.elevation)
                 || item.asset.is_empty()
@@ -666,6 +684,7 @@ impl Project {
                 || !item.rotation.is_finite()
                 || !item.pose.pitch.is_finite()
                 || !item.pose.roll.is_finite()
+                || item.light.is_some_and(|l| !l.valid())
                 || [item.width, item.depth, item.height]
                     .iter()
                     .any(|value| !(0.001..=100.0).contains(value))
@@ -674,6 +693,56 @@ impl Project {
             }
         }
         Ok(())
+    }
+
+    fn format_version(&self) -> u32 {
+        if !self.environment.is_default()
+            || self.furniture.iter().any(|f| f.light.is_some())
+            || self
+                .room_styles
+                .iter()
+                .any(|r| r.ceiling != default_ceiling_color())
+        {
+            5
+        } else if self.walls.iter().any(|x| !x.finishes.is_empty())
+            || self.openings.iter().any(|x| !x.finishes.is_empty())
+            || self.furniture.iter().any(|x| !x.finishes.is_empty())
+        {
+            4
+        } else if self.furniture.iter().any(|f| f.pose != Default::default()) {
+            3
+        } else {
+            2
+        }
+    }
+
+    pub fn to_json_bytes(&self) -> Result<Vec<u8>, String> {
+        self.validate()?;
+        let bytes = serde_json::to_vec_pretty(&ProjectFile {
+            version: self.format_version(),
+            project: self,
+        })
+        .map_err(|error| format!("Could not write plan: {error}"))?;
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Err("The plan file would be larger than 16 MB.".into());
+        }
+        Ok(bytes)
+    }
+
+    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Err("The plan file is larger than 16 MB.".into());
+        }
+        let saved: ProjectFile<Self> = serde_json::from_slice(bytes)
+            .map_err(|error| format!("Could not read plan: {error}"))?;
+        if !(1..=5).contains(&saved.version) {
+            return Err(format!(
+                "Plan format version {} is unsupported.",
+                saved.version
+            ));
+        }
+        saved.project.validate()?;
+        Ok(saved.project)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -689,16 +758,7 @@ impl Project {
             serde_json::to_writer_pretty(
                 &mut writer,
                 &ProjectFile {
-                    version: if self.walls.iter().any(|x| !x.finishes.is_empty())
-                        || self.openings.iter().any(|x| !x.finishes.is_empty())
-                        || self.furniture.iter().any(|x| !x.finishes.is_empty())
-                    {
-                        4
-                    } else if self.furniture.iter().any(|f| f.pose != Default::default()) {
-                        3
-                    } else {
-                        2
-                    },
+                    version: self.format_version(),
                     project: self,
                 },
             )
@@ -732,19 +792,7 @@ impl Project {
         file.take(MAX_FILE_BYTES + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| format!("Could not read plan: {error}"))?;
-        if bytes.len() as u64 > MAX_FILE_BYTES {
-            return Err("The plan file is larger than 16 MB.".into());
-        }
-        let saved: ProjectFile<Self> = serde_json::from_slice(&bytes)
-            .map_err(|error| format!("Could not read plan: {error}"))?;
-        if !(1..=4).contains(&saved.version) {
-            return Err(format!(
-                "Plan format version {} is unsupported.",
-                saved.version
-            ));
-        }
-        saved.project.validate()?;
-        Ok(saved.project)
+        Self::from_json_bytes(&bytes)
     }
 
     pub fn style(&self, room: &RoomFace) -> Option<&RoomStyle> {

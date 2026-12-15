@@ -120,6 +120,7 @@ impl Piece {
             license: pack.license.clone(),
             preview: preview(&self.id).map(<[u8]>::to_vec),
             model: Vec::new(),
+            light_sources: Vec::new(),
         }
     }
     pub fn bytes(&self) -> u64 {

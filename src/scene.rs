@@ -5,10 +5,10 @@ use std::{
 
 use bevy::{
     asset::RenderAssetUsages,
-    camera::RenderTarget,
+    camera::{RenderTarget, visibility::RenderLayers},
     core_pipeline::tonemapping::Tonemapping,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
-    light::CascadeShadowConfigBuilder,
+    light::{CascadeShadowConfigBuilder, NotShadowCaster},
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
     render::{
@@ -24,11 +24,9 @@ use bevy_egui::{EguiContexts, EguiTextureHandle, egui};
 use crate::{
     Editor,
     catalog::{Catalog, CatalogItem},
-    model::{Furniture, Opening, OpeningKind, Point, Project},
-};
-
-use crate::{
     finishes,
+    lighting::{self, CeilingMode, GroundStyle, LampConfig, SolarState},
+    model::{Furniture, Opening, OpeningKind, Point, Project},
     surface_render::{FinishMaps, project_mesh},
 };
 
@@ -46,11 +44,19 @@ impl Plugin for ScenePlugin {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn add_headless_systems(app: &mut App) {
+    app.init_resource::<SceneViewport>()
+        .init_resource::<SceneEntities>()
+        .add_systems(Startup, setup_scene)
+        .add_systems(Update, (sync_project, apply_scene_controls).chain());
+}
+
 #[derive(Resource)]
 pub struct SceneViewport {
     pub texture: Option<egui::TextureId>,
     pub show_walls: bool,
-    pub sun_angle: f32,
+    pub ceiling_mode: CeilingMode,
     pub drag_height: f32,
     pub photo_quality: usize,
     target: Handle<Image>,
@@ -68,14 +74,21 @@ const START_YAW: f32 = 0.63;
 const START_PITCH: f32 = 0.99;
 const FOV: f32 = 0.70;
 
+pub const QUALITY_PRESETS: [(&str, &str, f32, u32); 4] = [
+    ("Draft", "Draft · 960 px (Fast)", 960., 24),
+    ("Fine", "Fine · 1600 px", 1600., 64),
+    ("Print", "Print · 2400 px (Best)", 2400., 128),
+    ("Ultra", "Ultra · 3200 px (Max)", 3200., 192),
+];
+
 impl Default for SceneViewport {
     fn default() -> Self {
         Self {
             texture: None,
             show_walls: true,
-            sun_angle: -128.,
+            ceiling_mode: CeilingMode::Auto,
             drag_height: 0.,
-            photo_quality: 1,
+            photo_quality: 2,
             target: default(),
             size: UVec2::new(480, 320),
             allocated: UVec2::new(480, 320),
@@ -118,25 +131,35 @@ impl SceneViewport {
                 ),
         )
     }
+
     pub fn world_per_point(&self, rect: egui::Rect, p: Vec3) -> f32 {
         let camera = self.transform();
         let local = camera.rotation.inverse() * (p - camera.translation);
         2. * (-local.z).max(0.01) * (FOV * 0.5).tan() / rect.height().max(1.)
     }
 
+    pub fn camera_position(&self) -> Vec3 {
+        self.transform().translation
+    }
+
+    pub fn is_eye_level(&self, ceiling_height: f32) -> bool {
+        self.camera_position().y < ceiling_height - 0.05
+    }
+
     pub fn photo_camera(&self) -> ([f32; 16], f32, [u32; 2], u32) {
-        let (long, samples) = [(800., 12), (1600., 48), (2400., 96)][self.photo_quality.min(2)];
+        let (_, _, long, samples) = QUALITY_PRESETS[self.photo_quality.min(QUALITY_PRESETS.len() - 1)];
         let scale = long / self.size.x.max(self.size.y) as f32;
         (
             self.transform().to_matrix().to_cols_array(),
             FOV,
             [
-                (self.size.x as f32 * scale).round() as u32,
-                (self.size.y as f32 * scale).round() as u32,
+                ((self.size.x as f32 * scale).round() as u32).max(64),
+                ((self.size.y as f32 * scale).round() as u32).max(64),
             ],
             samples,
         )
     }
+
     pub fn resize(&mut self, width: u32, height: u32) {
         self.size = UVec2::new(width.clamp(64, 2560), height.clamp(64, 2560));
     }
@@ -147,7 +170,7 @@ impl SceneViewport {
 
     pub fn orbit(&mut self, horizontal: f32, vertical: f32) {
         self.yaw -= horizontal * 0.008;
-        self.pitch = (self.pitch + vertical * 0.007).clamp(0.10, 1.53);
+        self.pitch = (self.pitch + vertical * 0.007).clamp(-0.35, 1.53);
     }
 
     pub fn pan(&mut self, horizontal: f32, vertical: f32) {
@@ -171,7 +194,7 @@ impl SceneViewport {
             .filter(|p| room.contains(*p))
             .max_by(|a, b| (a.x + a.y).total_cmp(&(b.x + b.y)))
             .unwrap_or(aim);
-        self.focus = Vec3::new(aim.x as f32, 0.82, aim.y as f32);
+        self.focus = Vec3::new(aim.x as f32, 0.95, aim.y as f32);
         let offset = Vec3::new(eye.x as f32, 1.52, eye.y as f32) - self.focus;
         self.distance = offset.length().max(0.65);
         self.pitch = (offset.y / self.distance).clamp(-1., 1.).asin();
@@ -185,7 +208,7 @@ impl SceneViewport {
         self.fit = true;
     }
 
-    fn fit_project(&mut self, project: &Project) {
+    pub(crate) fn fit_project(&mut self, project: &Project) {
         let (min, max) = project
             .bounds()
             .unwrap_or((Point::new(-2., -2.), Point::new(2., 2.)));
@@ -227,11 +250,30 @@ pub fn save_png(commands: &mut Commands, viewport: &SceneViewport, path: PathBuf
                 &capture.image,
                 &path,
             ) {
-                Ok(()) => editor.notify(format!("Render saved to {}", path.display()), false),
-                Err(error) => editor.notify(format!("Could not export render: {error}"), true),
+                Ok(()) => editor.notify(format!("Snapshot saved to {}", path.display()), false),
+                Err(error) => editor.notify(format!("Could not export snapshot: {error}"), true),
             },
         );
     true
+}
+
+/// Capture the live 3D viewport into a saved local project's `preview.png` thumbnail.
+pub fn capture_preview(commands: &mut Commands, viewport: &SceneViewport, project_id: String) {
+    if !viewport.visible || viewport.texture.is_none() {
+        return;
+    }
+    commands
+        .spawn(Screenshot::image(viewport.target.clone()))
+        .observe(
+            move |capture: On<ScreenshotCaptured>, mut editor: ResMut<Editor>| {
+                if let Ok(root) = crate::storage::projects_dir()
+                    && let Ok(bytes) = crate::storage::crop_preview_png(&capture.image)
+                    && crate::storage::save_preview_bytes_in(&root, &project_id, &bytes).is_ok()
+                {
+                    editor.library_dirty = true;
+                }
+            },
+        );
 }
 
 fn write_png(image: &Image, path: &Path) -> Result<(), String> {
@@ -256,7 +298,19 @@ struct PreviewCamera;
 #[derive(Component)]
 struct WallFrame;
 #[derive(Component)]
+pub(crate) struct CeilingSlab;
+#[derive(Component)]
+pub(crate) struct GlassPart;
+#[derive(Component)]
+pub(crate) struct GroundTag;
+#[derive(Component)]
+pub(crate) struct LampShadePart;
+#[derive(Component)]
 struct Sun;
+#[derive(Component)]
+struct FillLight;
+#[derive(Component)]
+struct GroundPlane;
 
 #[derive(Resource)]
 struct SceneAssets {
@@ -265,18 +319,78 @@ struct SceneAssets {
     cylinder: Handle<Mesh>,
     sphere: Handle<Mesh>,
     floor: Handle<Image>,
+    studio_ground: Handle<StandardMaterial>,
+    grass_ground: Handle<StandardMaterial>,
+    stone_ground: Handle<StandardMaterial>,
 }
 
-type ModelCache = HashMap<(String, [u8; 3]), Vec<(Handle<Mesh>, Handle<StandardMaterial>)>>;
+type ModelCache = HashMap<
+    (String, [u8; 3], Option<(u16, u16)>),
+    Vec<(Handle<Mesh>, Handle<StandardMaterial>, bool)>,
+>;
 
 #[derive(Resource, Default)]
 struct SceneEntities {
     structure: Option<Entity>,
+    lights: Option<Entity>,
     models: ModelCache,
     catalog_generation: u64,
     furniture: HashMap<u64, (Furniture, Entity)>,
     previous: Option<Project>,
     revision: Option<u64>,
+    ceiling_height: f32,
+}
+
+fn mipmapped_repeat_image(bytes: &[u8], linear: bool) -> Image {
+    let mut image = decode_texture(bytes).expect("bundled ground texture");
+    if linear {
+        image.texture_descriptor.format = TextureFormat::Rgba8Unorm;
+    }
+    let base = image::RgbaImage::from_raw(
+        image.width(),
+        image.height(),
+        image.data.take().unwrap(),
+    )
+    .unwrap();
+    let levels = finishes::mip_chain(base);
+    image.texture_descriptor.mip_level_count = levels.len() as u32;
+    image.data = Some(
+        levels
+            .into_iter()
+            .flat_map(image::RgbaImage::into_raw)
+            .collect(),
+    );
+    let mut sampler = ImageSamplerDescriptor::linear();
+    sampler.address_mode_u = ImageAddressMode::Repeat;
+    sampler.address_mode_v = ImageAddressMode::Repeat;
+    image.sampler = ImageSampler::Descriptor(sampler);
+    image
+}
+
+fn ground_quad_mesh(size: f32, tile_metres: f32) -> Mesh {
+    let half = size * 0.5;
+    let rep = size / tile_metres;
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![
+            [-half, 0.0, -half],
+            [-half, 0.0, half],
+            [half, 0.0, half],
+            [half, 0.0, -half],
+        ],
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 4])
+    .with_inserted_attribute(
+        Mesh::ATTRIBUTE_UV_0,
+        vec![[0.0, 0.0], [0.0, rep], [rep, rep], [rep, 0.0]],
+    )
+    .with_inserted_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
+    let _ = mesh.generate_tangents();
+    mesh
 }
 
 fn setup_scene(
@@ -295,12 +409,51 @@ fn setup_scene(
     let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
     let cylinder = meshes.add(Cylinder::new(0.5, 1.0).mesh().resolution(24));
     let sphere = meshes.add(Sphere::new(0.5).mesh().uv(24, 16));
+    let ground_mesh = meshes.add(ground_quad_mesh(240.0, 2.2));
+
+    let studio_ground = materials.add(surface([218, 228, 223]));
+    let grass_color = images.add(mipmapped_repeat_image(
+        include_bytes!("../assets/ground/grass.jpg"),
+        false,
+    ));
+    let grass_normal = images.add(mipmapped_repeat_image(
+        include_bytes!("../assets/ground/grass_normal.jpg"),
+        true,
+    ));
+    let grass_ground = materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        base_color_texture: Some(grass_color),
+        normal_map_texture: Some(grass_normal),
+        perceptual_roughness: 0.92,
+        reflectance: 0.14,
+        ..default()
+    });
+    let stone_color = images.add(mipmapped_repeat_image(
+        &finishes::map_bytes("stone_floor", "colour"),
+        false,
+    ));
+    let stone_normal = images.add(mipmapped_repeat_image(
+        &finishes::map_bytes("stone_floor", "normal"),
+        true,
+    ));
+    let stone_ground = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.92, 0.91, 0.88),
+        base_color_texture: Some(stone_color),
+        normal_map_texture: Some(stone_normal),
+        perceptual_roughness: 0.85,
+        reflectance: 0.24,
+        ..default()
+    });
+
     commands.insert_resource(SceneAssets {
         cube: cube.clone(),
         rounded: meshes.add(soft_box()),
         cylinder,
         sphere,
         floor: images.add(wood_texture()),
+        studio_ground: studio_ground.clone(),
+        grass_ground,
+        stone_ground,
     });
     commands.insert_resource(GlobalAmbientLight {
         color: Color::srgb(0.91, 0.96, 1.0),
@@ -315,6 +468,7 @@ fn setup_scene(
             shadows_enabled: true,
             ..default()
         },
+        RenderLayers::layer(0).with(SHADOW_ONLY_LAYER),
         CascadeShadowConfigBuilder {
             first_cascade_far_bound: 9.0,
             maximum_distance: 130.0,
@@ -324,6 +478,7 @@ fn setup_scene(
         Transform::from_xyz(-6.0, 14.0, -4.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     commands.spawn((
+        FillLight,
         DirectionalLight {
             illuminance: 4100.0,
             color: Color::srgb(0.82, 0.91, 1.0),
@@ -350,9 +505,11 @@ fn setup_scene(
         viewport.transform(),
     ));
     commands.spawn((
-        Mesh3d(cube),
-        MeshMaterial3d(materials.add(surface([218, 228, 223]))),
-        Transform::from_xyz(0.0, -0.13, 0.0).with_scale(Vec3::new(30_000.0, 0.1, 30_000.0)),
+        GroundPlane,
+        GroundTag,
+        Mesh3d(ground_mesh),
+        MeshMaterial3d(studio_ground),
+        Transform::from_xyz(0.0, -0.02, 0.0),
     ));
 }
 
@@ -386,27 +543,109 @@ fn update_viewport(
     }
 }
 
+const SHADOW_ONLY_LAYER: usize = 1;
+
+type SunLightQuery<'w, 's> =
+    Query<'w, 's, (&'static mut Transform, &'static mut DirectionalLight), (With<Sun>, Without<FillLight>)>;
+type CeilingQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut Visibility, &'static mut RenderLayers),
+    (With<CeilingSlab>, Without<WallFrame>),
+>;
+
+#[allow(clippy::too_many_arguments)]
 fn apply_scene_controls(
     view: Res<SceneViewport>,
-    mut frames: Query<&mut Visibility, With<WallFrame>>,
-    mut sun: Query<&mut Transform, With<Sun>>,
+    editor: Res<Editor>,
+    assets: Res<SceneAssets>,
+    scene: Res<SceneEntities>,
+    mut ambient: ResMut<GlobalAmbientLight>,
+    mut frames: Query<&mut Visibility, (With<WallFrame>, Without<CeilingSlab>)>,
+    mut ceilings: CeilingQuery,
+    mut sun: SunLightQuery,
+    mut fill: Query<&mut DirectionalLight, (With<FillLight>, Without<Sun>)>,
+    mut cameras: Query<&mut Camera, With<PreviewCamera>>,
+    mut ground: Query<&mut MeshMaterial3d<StandardMaterial>, With<GroundPlane>>,
 ) {
-    let visibility = if view.show_walls {
+    let env = &editor.project.environment;
+    let wall_vis = if view.show_walls {
         Visibility::Inherited
     } else {
         Visibility::Hidden
     };
     for mut v in &mut frames {
-        if *v != visibility {
-            *v = visibility;
+        if *v != wall_vis {
+            *v = wall_vis;
         }
     }
-    let (sin, cos) = view.sun_angle.to_radians().sin_cos();
-    if let Ok(mut light) = sun.single_mut() {
+    let ceiling_height = if scene.ceiling_height > 0.5 {
+        scene.ceiling_height
+    } else {
+        2.7
+    };
+    let ceiling_enabled =
+        env.ceilings && view.show_walls && view.ceiling_mode != CeilingMode::Hide;
+    let ceiling_visible_to_camera = match view.ceiling_mode {
+        CeilingMode::Auto => view.is_eye_level(ceiling_height),
+        CeilingMode::Show => true,
+        CeilingMode::Hide => false,
+    };
+    let ceiling_vis = if ceiling_enabled {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    let ceiling_layer = if ceiling_visible_to_camera {
+        RenderLayers::layer(0)
+    } else {
+        RenderLayers::layer(SHADOW_ONLY_LAYER)
+    };
+    for (mut v, mut layers) in &mut ceilings {
+        if *v != ceiling_vis {
+            *v = ceiling_vis;
+        }
+        if *layers != ceiling_layer {
+            *layers = ceiling_layer.clone();
+        }
+    }
+
+    let solar = SolarState::compute(env.time_of_day, env.sun_azimuth, env.ground);
+    if let Ok((mut transform, mut light)) = sun.single_mut() {
         let orientation =
-            Transform::from_xyz(8. * cos, 9., 8. * sin).looking_at(Vec3::ZERO, Vec3::Y);
-        if *light != orientation {
-            *light = orientation;
+            Transform::from_translation(solar.light_from_dir * 16.0).looking_at(Vec3::ZERO, Vec3::Y);
+        if *transform != orientation {
+            *transform = orientation;
+        }
+        light.illuminance = solar.sun_illuminance;
+        light.color = Color::srgb(solar.sun_color[0], solar.sun_color[1], solar.sun_color[2]);
+    }
+    if let Ok(mut light) = fill.single_mut() {
+        light.illuminance = solar.fill_illuminance;
+        light.color = Color::srgb(solar.fill_color[0], solar.fill_color[1], solar.fill_color[2]);
+    }
+    ambient.brightness = solar.ambient_brightness;
+    ambient.color = Color::srgb(
+        solar.ambient_color[0],
+        solar.ambient_color[1],
+        solar.ambient_color[2],
+    );
+    if let Ok(mut camera) = cameras.single_mut() {
+        camera.clear_color = Color::srgb(
+            solar.sky_clear_color[0],
+            solar.sky_clear_color[1],
+            solar.sky_clear_color[2],
+        )
+        .into();
+    }
+    if let Ok(mut mat) = ground.single_mut() {
+        let desired = match env.ground {
+            GroundStyle::Studio => &assets.studio_ground,
+            GroundStyle::Grass => &assets.grass_ground,
+            GroundStyle::Stone => &assets.stone_ground,
+        };
+        if mat.0 != *desired {
+            mat.0 = desired.clone();
         }
     }
 }
@@ -478,11 +717,20 @@ fn sync_project(
             || old.openings != project.openings
             || old.floor != project.floor
             || old.room_styles != project.room_styles
+            || old.environment.ceilings != project.environment.ceilings
+            || old.environment.baseboards != project.environment.baseboards
+            || old.environment.crown_molding != project.environment.crown_molding
+            || old.environment.ground != project.environment.ground
     });
     if structure_changed {
         if let Some(entity) = scene.structure.take() {
             commands.entity(entity).despawn();
         }
+        scene.ceiling_height = project
+            .walls
+            .iter()
+            .map(|w| w.height as f32)
+            .fold(0.0_f32, f32::max);
         scene.structure = Some(spawn_structure(
             &mut commands,
             project,
@@ -493,6 +741,11 @@ fn sync_project(
             &mut paint_maps,
         ));
     }
+
+    let lights_master_changed = scene
+        .previous
+        .as_ref()
+        .is_none_or(|old| old.environment.lights_on != project.environment.lights_on);
     let active_furniture: HashMap<_, _> = project
         .furniture
         .iter()
@@ -501,9 +754,11 @@ fn sync_project(
     scene.furniture.retain(|id, (old, entity)| {
         let matches = active_furniture.get(id).copied().filter(|item| {
             !catalog_changed
+                && !lights_master_changed
                 && old.asset == item.asset
                 && old.color == item.color
                 && old.finishes == item.finishes
+                && old.light == item.light
                 && (item.finishes.is_empty() || old.scale().abs() == item.scale().abs())
         });
         if let Some(item) = matches {
@@ -518,10 +773,18 @@ fn sync_project(
     });
     for item in &project.furniture {
         scene.furniture.entry(item.id).or_insert_with(|| {
+            let entry = catalog.get(&item.asset);
+            let lamp_active = project
+                .environment
+                .lights_on
+                .then(|| lighting::effective_lamp(item, entry))
+                .flatten()
+                .filter(|cfg| cfg.enabled && cfg.intensity > 0.001);
             let entity = spawn_furniture(
                 &mut commands,
                 item,
-                catalog.get(&item.asset),
+                entry,
+                lamp_active,
                 &assets,
                 &mut meshes,
                 &mut materials,
@@ -532,7 +795,51 @@ fn sync_project(
             (item.clone(), entity)
         });
     }
-    scene.models.retain(|(asset, color), _| {
+
+    // Rebuild practical world-space lamp lights + glowing bulbs.
+    if let Some(entity) = scene.lights.take() {
+        commands.entity(entity).despawn();
+    }
+    let resolved_lamps = lighting::resolve_lamps(project, &catalog);
+    if !resolved_lamps.is_empty() {
+        let lights_root = commands
+            .spawn((Transform::IDENTITY, Visibility::default()))
+            .id();
+        for lamp in resolved_lamps {
+            let [r, g, b] = lamp.color;
+            commands.spawn((
+                PointLight {
+                    color: Color::srgb(r, g, b),
+                    intensity: lamp.lumens,
+                    range: lamp.range,
+                    radius: lamp.radius,
+                    shadows_enabled: true,
+                    shadow_depth_bias: 0.06,
+                    ..default()
+                },
+                RenderLayers::layer(0).with(SHADOW_ONLY_LAYER),
+                Transform::from_translation(lamp.world_position),
+                ChildOf(lights_root),
+            ));
+            let bulb_mat = materials.add(StandardMaterial {
+                base_color: Color::srgb(1.0, 0.96, 0.88),
+                emissive: LinearRgba::rgb(r * 16.0, g * 14.0, b * 11.0),
+                unlit: true,
+                ..default()
+            });
+            commands.spawn((
+                Mesh3d(assets.sphere.clone()),
+                MeshMaterial3d(bulb_mat),
+                NotShadowCaster,
+                Transform::from_translation(lamp.world_position)
+                    .with_scale(Vec3::splat((lamp.radius * 0.75).clamp(0.022, 0.045))),
+                ChildOf(lights_root),
+            ));
+        }
+        scene.lights = Some(lights_root);
+    }
+
+    scene.models.retain(|(asset, color, _), _| {
         project
             .furniture
             .iter()
@@ -541,6 +848,54 @@ fn sync_project(
     paint_maps.retain_used(project);
     scene.previous = Some(project.clone());
     scene.revision = Some(editor.revision);
+}
+
+fn room_ceiling_height(project: &Project, room: &crate::model::RoomFace) -> f32 {
+    let mut sum = 0.0_f64;
+    let mut count = 0usize;
+    for p in &room.perimeter {
+        for w in &project.walls {
+            if w.contains_point(*p) {
+                sum += w.height;
+                count += 1;
+            }
+        }
+    }
+    if count > 0 {
+        (sum / count as f64) as f32
+    } else {
+        project
+            .walls
+            .first()
+            .map_or(2.7, |w| w.height as f32)
+    }
+}
+
+fn mitered_wall_box(
+    start: f32,
+    end: f32,
+    length: f32,
+    height: f32,
+    thickness: f32,
+    start_cut: [f32; 2],
+    end_cut: [f32; 2],
+) -> Mesh {
+    let mut mesh = Mesh::from(Cuboid::new(end - start, height, thickness));
+    if let Some(bevy::mesh::VertexAttributeValues::Float32x3(vertices)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+    {
+        for v in vertices {
+            let side = usize::from(v[2] > 0.);
+            if start.abs() < 1e-5 && v[0] < 0. {
+                v[0] += start_cut[side];
+            } else if (end - length).abs() < 1e-5 && v[0] > 0. {
+                v[0] += end_cut[side];
+            }
+        }
+    }
+    mesh.duplicate_vertices();
+    mesh.compute_flat_normals();
+    mesh
 }
 
 fn spawn_structure(
@@ -555,11 +910,16 @@ fn spawn_structure(
     let root = commands
         .spawn((Transform::IDENTITY, Visibility::default()))
         .id();
+    let plinth_material = (project.environment.ground != GroundStyle::Studio).then(|| {
+        materials.add(StandardMaterial {
+            perceptual_roughness: 0.90,
+            ..surface([196, 192, 184])
+        })
+    });
     for room in project.faces() {
+        let style = project.style(&room);
         if let Some(mesh) = floor_mesh(&room.polygon) {
-            let color = project
-                .style(&room)
-                .map_or(project.floor, |style| style.floor);
+            let color = style.map_or(project.floor, |s| s.floor);
             let floor = materials.add(StandardMaterial {
                 base_color_texture: Some(assets.floor.clone()),
                 perceptual_roughness: 0.67,
@@ -571,21 +931,62 @@ fn spawn_structure(
                 ChildOf(root),
             ));
         }
+        if let Some(plinth_mat) = &plinth_material
+            && let Some(mesh) = slab_mesh(&room.perimeter, -0.08, 0.004)
+        {
+            commands.spawn((
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(plinth_mat.clone()),
+                ChildOf(root),
+            ));
+        }
+        if project.environment.ceilings {
+            let ceiling_h = room_ceiling_height(project, &room);
+            let ceil_color = style.map_or(crate::model::default_ceiling_color(), |s| s.ceiling);
+            if let Some(mesh) = slab_mesh(&room.perimeter, ceiling_h - 0.006, ceiling_h - 0.001) {
+                let ceil_mat = materials.add(StandardMaterial {
+                    perceptual_roughness: 0.89,
+                    reflectance: 0.18,
+                    ..surface(ceil_color)
+                });
+                commands.spawn((
+                    CeilingSlab,
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(ceil_mat),
+                    Visibility::Inherited,
+                    RenderLayers::layer(SHADOW_ONLY_LAYER),
+                    ChildOf(root),
+                ));
+            }
+        }
     }
-    let wall_frames = materials.add(surface([231, 222, 203]));
-    let wood = materials.add(surface([157, 105, 61]));
+    let wall_frames = materials.add(StandardMaterial {
+        perceptual_roughness: 0.44,
+        reflectance: 0.34,
+        ..surface([236, 230, 218])
+    });
+    let trim_material = materials.add(StandardMaterial {
+        perceptual_roughness: 0.38,
+        reflectance: 0.36,
+        ..surface([244, 241, 234])
+    });
+    let wood = materials.add(StandardMaterial {
+        perceptual_roughness: 0.56,
+        ..surface([157, 105, 61])
+    });
     let metal = materials.add(StandardMaterial {
-        metallic: 0.65,
-        perceptual_roughness: 0.37,
+        metallic: 0.72,
+        perceptual_roughness: 0.32,
         ..surface([100, 89, 72])
     });
     let glass = materials.add(StandardMaterial {
-        base_color: Color::srgba(0.52, 0.71, 0.70, 0.27),
+        base_color: Color::srgba(0.76, 0.88, 0.92, 0.22),
         alpha_mode: AlphaMode::Blend,
-        perceptual_roughness: 0.12,
+        perceptual_roughness: 0.06,
+        reflectance: 0.75,
         ..default()
     });
-    for wall in &project.walls {
+    for (wall_idx, wall) in project.walls.iter().enumerate() {
         let length = wall.length() as f32;
         if length < 0.0001 {
             continue;
@@ -612,26 +1013,11 @@ fn spawn_structure(
                 .map(|f| (f, paint_maps.material(f, images, materials)))
         });
         let t = wall.thickness as f32;
+        let wall_h = wall.height as f32;
         let start_cut = project.join_cut(wall, true).map(|v| v as f32);
         let end_cut = project.join_cut(wall, false).map(|v| v as f32);
-        for [start, end, bottom, top] in
-            wall_sections(length, wall.height as f32, 0., 0., &openings)
-        {
-            let mut mesh = Mesh::from(Cuboid::new(end - start, top - bottom, t));
-            if let Some(bevy::mesh::VertexAttributeValues::Float32x3(vertices)) =
-                mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
-            {
-                for v in vertices {
-                    let side = usize::from(v[2] > 0.);
-                    if start.abs() < 1e-5 && v[0] < 0. {
-                        v[0] += start_cut[side];
-                    } else if (end - length).abs() < 1e-5 && v[0] > 0. {
-                        v[0] += end_cut[side];
-                    }
-                }
-            }
-            mesh.duplicate_vertices();
-            mesh.compute_flat_normals();
+        for [start, end, bottom, top] in wall_sections(length, wall_h, 0., 0., &openings) {
+            let mesh = mitered_wall_box(start, end, length, top - bottom, t, start_cut, end_cut);
             let offset = Vec3::new((start + end) * 0.5, (bottom + top) * 0.5, 0.);
             let mut segment = |geometry: Mesh, mat: Handle<StandardMaterial>| {
                 commands.spawn((
@@ -671,6 +1057,75 @@ fn spawn_structure(
                         segment(geometry, mat.clone());
                     }
                 }
+            }
+
+            // Architectural baseboards along floor-touching solid wall spans.
+            let trim_bias = (wall_idx % 4) as f32 * 0.0004;
+            if project.environment.baseboards && bottom < 0.01 && (top - bottom) >= 0.14 {
+                let board_h = 0.095_f32;
+                let board = mitered_wall_box(
+                    start,
+                    end,
+                    length,
+                    board_h,
+                    t + 0.024,
+                    start_cut,
+                    end_cut,
+                );
+                commands.spawn((
+                    Mesh3d(meshes.add(board)),
+                    MeshMaterial3d(trim_material.clone()),
+                    Transform::from_xyz(
+                        (start + end) * 0.5,
+                        board_h * 0.5 + 0.004 + trim_bias,
+                        0.0,
+                    ),
+                    ChildOf(frame),
+                ));
+            }
+
+            // Optional architectural crown molding along wall tops.
+            // Kept 8 mm below wall_h (2 mm below the ceiling underside, with tiny per-wall bias)
+            // so its top face never Z-fights with wall top caps, ceiling slabs, or T-junctions.
+            if project.environment.crown_molding && (top - wall_h).abs() < 0.01 && (top - bottom) >= 0.16
+            {
+                let upper_h = 0.042_f32;
+                let lower_h = 0.032_f32;
+                let crown_top = wall_h - 0.008 - trim_bias;
+                let upper = mitered_wall_box(
+                    start,
+                    end,
+                    length,
+                    upper_h,
+                    t + 0.046,
+                    start_cut,
+                    end_cut,
+                );
+                let lower = mitered_wall_box(
+                    start,
+                    end,
+                    length,
+                    lower_h + 0.003,
+                    t + 0.024,
+                    start_cut,
+                    end_cut,
+                );
+                commands.spawn((
+                    Mesh3d(meshes.add(upper)),
+                    MeshMaterial3d(trim_material.clone()),
+                    Transform::from_xyz((start + end) * 0.5, crown_top - upper_h * 0.5, 0.0),
+                    ChildOf(frame),
+                ));
+                commands.spawn((
+                    Mesh3d(meshes.add(lower)),
+                    MeshMaterial3d(trim_material.clone()),
+                    Transform::from_xyz(
+                        (start + end) * 0.5,
+                        crown_top - upper_h - lower_h * 0.5 + 0.0015,
+                        0.0,
+                    ),
+                    ChildOf(frame),
+                ));
             }
         }
         for opening in openings {
@@ -714,12 +1169,15 @@ fn spawn_structure(
                         _ => &wall_frames,
                     }
                 };
-                commands.spawn((
+                let mut entity = commands.spawn((
                     Mesh3d(mesh),
                     MeshMaterial3d(mat.clone()),
                     transform,
                     ChildOf(frame),
                 ));
+                if key == "glass" {
+                    entity.insert((GlassPart, NotShadowCaster));
+                }
             });
         }
     }
@@ -797,7 +1255,7 @@ pub(crate) fn opening_parts(
             0.,
             trim,
             h,
-            depth + 0.02,
+            depth + 0.028,
         );
     }
     part(
@@ -807,17 +1265,17 @@ pub(crate) fn opening_parts(
         0.,
         w - 2. * trim,
         trim,
-        depth + 0.02,
+        depth + 0.028,
     );
     if o.kind == OpeningKind::Window {
         part(
             finishes::FRAME,
             0.,
-            trim * 0.5,
+            trim * 0.45,
             0.,
-            w - 2. * trim,
-            trim,
-            depth + 0.035,
+            w + 0.05,
+            trim * 0.9,
+            depth + 0.065,
         );
         part(
             finishes::FRAME,
@@ -904,6 +1362,94 @@ fn floor_mesh(points: &[Point]) -> Option<Mesh> {
     )
 }
 
+/// Solid extruded polygon slab (`y_bottom..y_top`) with top, bottom, and perimeter rim faces.
+fn slab_mesh(points: &[Point], y_bottom: f32, y_top: f32) -> Option<Mesh> {
+    if points.len() < 3 {
+        return None;
+    }
+    let vertices: Vec<_> = points.iter().flat_map(|p| [p.x, p.y]).collect();
+    let order = earcutr::earcut(&vertices, &[], 2).ok()?;
+    if order.is_empty() {
+        return None;
+    }
+    let n = points.len();
+    let mut positions = Vec::with_capacity(n * 2 + n * 4);
+    let mut normals = Vec::with_capacity(n * 2 + n * 4);
+    let mut uvs = Vec::with_capacity(n * 2 + n * 4);
+    let mut indices = Vec::with_capacity(order.len() * 2 + n * 6);
+
+    // Top face (+Y)
+    for p in points {
+        positions.push([p.x as f32, y_top, p.y as f32]);
+        normals.push([0.0, 1.0, 0.0]);
+        uvs.push([p.x as f32, p.y as f32]);
+    }
+    // Bottom face (-Y)
+    let bot_base = n as u32;
+    for p in points {
+        positions.push([p.x as f32, y_bottom, p.y as f32]);
+        normals.push([0.0, -1.0, 0.0]);
+        uvs.push([p.x as f32, p.y as f32]);
+    }
+    for face in order.chunks_exact(3) {
+        let [a, b, c] = [points[face[0]], points[face[1]], points[face[2]]];
+        let sign = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        let (i0, i1, i2) = (
+            face[0] as u32,
+            face[if sign > 0.0 { 2 } else { 1 }] as u32,
+            face[if sign > 0.0 { 1 } else { 2 }] as u32,
+        );
+        indices.extend([i0, i1, i2]);
+        // Reversed winding for downward-facing underside
+        indices.extend([bot_base + i0, bot_base + i2, bot_base + i1]);
+    }
+
+    // Perimeter rim quads
+    let poly_area: f64 = points
+        .iter()
+        .zip(points.iter().cycle().skip(1))
+        .map(|(a, b)| a.cross(*b))
+        .sum();
+    let orient = if poly_area >= 0.0 { 1.0_f32 } else { -1.0_f32 };
+    for i in 0..n {
+        let a = points[i];
+        let b = points[(i + 1) % n];
+        let dx = (b.x - a.x) as f32;
+        let dz = (b.y - a.y) as f32;
+        let len = dx.hypot(dz);
+        if len < 1e-5 {
+            continue;
+        }
+        let nx = (dz / len) * orient;
+        let nz = (-dx / len) * orient;
+        let base = positions.len() as u32;
+        positions.extend([
+            [a.x as f32, y_bottom, a.y as f32],
+            [b.x as f32, y_bottom, b.y as f32],
+            [b.x as f32, y_top, b.y as f32],
+            [a.x as f32, y_top, a.y as f32],
+        ]);
+        normals.extend([[nx, 0.0, nz]; 4]);
+        uvs.extend([[0.0, 0.0], [len, 0.0], [len, y_top - y_bottom], [0.0, y_top - y_bottom]]);
+        if orient > 0.0 {
+            indices.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
+        } else {
+            indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+    }
+
+    Some(
+        Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        .with_inserted_indices(Indices::U32(indices)),
+    )
+}
+
 fn shape(
     commands: &mut Commands,
     parent: Entity,
@@ -973,6 +1519,7 @@ fn spawn_furniture(
     commands: &mut Commands,
     item: &Furniture,
     entry: Option<&CatalogItem>,
+    lamp_active: Option<LampConfig>,
     assets: &SceneAssets,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
@@ -987,9 +1534,16 @@ fn spawn_furniture(
         // The package loader will rebuild this entity as soon as its mesh is ready.
         return root;
     }
+    let is_lit = lamp_active.is_some();
+    let lamp_key = lamp_active.map(|c| ((c.intensity * 100.0).round() as u16, c.warmth.round() as u16));
+    let glow_emissive = lamp_active.map(|cfg| {
+        let [r, g, b] = lighting::kelvin_to_srgb(cfg.warmth);
+        let boost = (0.75 + cfg.intensity * 1.15).clamp(0.4, 4.0);
+        LinearRgba::rgb(r * boost, g * boost * 0.92, b * boost * 0.80)
+    });
     if let Some(entry) = entry.filter(|entry| !entry.model.is_empty()) {
         let parts = cache
-            .entry((item.asset.clone(), item.color))
+            .entry((item.asset.clone(), item.color, lamp_key))
             .or_insert_with(|| {
                 let mut handles = Vec::new();
                 let mut textures = HashMap::new();
@@ -1035,7 +1589,9 @@ fn spawn_furniture(
                                 .clamp(0.0, 1.0);
                         }
                     }
-                    let material = materials.add(StandardMaterial {
+                    let is_shade =
+                        is_lit && lighting::is_lamp_glow_part(&part.slot_name, &part.positions);
+                    let mut std_mat = StandardMaterial {
                         base_color: Color::srgba(color[0], color[1], color[2], color[3]),
                         base_color_texture: map,
                         alpha_mode: if color[3] < 0.99 {
@@ -1058,13 +1614,23 @@ fn spawn_furniture(
                                 images.add(img)
                             }),
                         ..default()
-                    });
-                    handles.push((mesh, material));
+                    };
+                    if is_shade
+                        && let Some(em) = glow_emissive
+                    {
+                        std_mat.emissive = LinearRgba::rgb(
+                            em.red * color[0].max(0.35),
+                            em.green * color[1].max(0.30),
+                            em.blue * color[2].max(0.22),
+                        );
+                    }
+                    let material = materials.add(std_mat);
+                    handles.push((mesh, material, is_shade));
                 }
                 handles
             });
         let mut finishes = HashMap::new();
-        for (part, (mesh, material)) in entry
+        for (part, (mesh, material, is_shade)) in entry
             .model
             .iter()
             .filter(|p| !p.indices.is_empty() && !p.positions.is_empty())
@@ -1074,7 +1640,16 @@ fn spawn_furniture(
             if let Some(finish) = item.finishes.get(&part.slot) {
                 material = finishes
                     .entry(&part.slot)
-                    .or_insert_with(|| paint_maps.material(finish, images, materials))
+                    .or_insert_with(|| {
+                        let mat = paint_maps.material(finish, images, materials);
+                        if *is_shade
+                            && let Some(em) = glow_emissive
+                            && let Some(m) = materials.get_mut(&mat)
+                        {
+                            m.emissive = em;
+                        }
+                        mat
+                    })
                     .clone();
                 if let Some(geometry) = project_mesh(
                     meshes.get(&mesh).unwrap(),
@@ -1086,7 +1661,10 @@ fn spawn_furniture(
                     mesh = meshes.add(geometry);
                 }
             }
-            commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), ChildOf(root)));
+            let mut entity = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), ChildOf(root)));
+            if *is_shade {
+                entity.insert((LampShadePart, NotShadowCaster));
+            }
         }
         return root;
     }
@@ -1100,6 +1678,7 @@ fn spawn_furniture(
             Primitive::Cylinder => &assets.cylinder,
             Primitive::Sphere => &assets.sphere,
         };
+        let is_shade = is_lit && matches!(slot, "shade" | "lining");
         let mut mesh = source.clone();
         let material = if let Some(f) = item.finishes.get(slot) {
             if let Some(g) = project_mesh(
@@ -1111,19 +1690,39 @@ fn spawn_furniture(
             ) {
                 mesh = meshes.add(g);
             }
-            painted
-                .entry(slot)
-                .or_insert_with(|| paint_maps.material(f, images, materials))
+            painted.entry(slot).or_insert_with(|| {
+                let mat = paint_maps.material(f, images, materials);
+                if is_shade
+                    && let Some(em) = glow_emissive
+                    && let Some(m) = materials.get_mut(&mat)
+                {
+                    m.emissive = em;
+                }
+                mat
+            })
         } else {
-            palette.entry(color).or_insert_with(|| {
-                materials.add(StandardMaterial {
+            palette.entry((color, is_shade)).or_insert_with(|| {
+                let mut mat = StandardMaterial {
                     cull_mode: None,
                     double_sided: true,
                     ..surface(color)
-                })
+                };
+                if is_shade
+                    && let Some(em) = glow_emissive
+                {
+                    let boost = if slot == "lining" { 2.2 } else { 1.0 };
+                    mat.emissive =
+                        LinearRgba::rgb(em.red * boost, em.green * boost, em.blue * boost);
+                }
+                materials.add(mat)
             })
         };
-        shape(commands, root, &mesh, material, pos, size);
+        let entity = shape(commands, root, &mesh, material, pos, size);
+        if is_shade {
+            commands
+                .entity(entity)
+                .insert((LampShadePart, NotShadowCaster));
+        }
     });
     root
 }

@@ -1,6 +1,6 @@
 # Cozy Nook
 
-Cozy Nook is a local-first home planner for drawing a floor plan to scale, arranging furniture, and checking the result in 3D. It opens in 2D with an editable sample apartment. Choose **New project** from the project-name menu to start with a blank plan.
+Cozy Nook is a local-first home planner for drawing a floor plan to scale, arranging furniture, customizing materials and lighting, and rendering photorealistic stills locally. It opens to your **Projects** gallery with visual previews of every saved plan, plus a starter sample apartment (**The Elm Apartment**) and a blank plan option.
 
 ![The Elm Apartment rendered in Blender Cycles from the editor](docs/images/elm-apartment.jpg)
 
@@ -8,7 +8,7 @@ Cozy Nook is a local-first home planner for drawing a floor plan to scale, arran
 
 ## Public beta
 
-Cozy Nook 0.6.0 supports single-storey plans with straight walls. To try it, open the sample apartment, drag a wall in 2D, then switch to 3D and place a piece from the catalogue. For bug reports, include your operating system, app version and the steps that reproduce the problem.
+Cozy Nook 0.7.0 supports single-storey plans with straight walls, room ceilings, architectural trim, working practical lamps, time-of-day sky lighting, and local Blender Cycles rendering. To try it, open the sample apartment from the Home gallery, drag a wall in 2D, then switch to 3D to try **Inside room**, adjust the time of day to **Night**, and click **Render**. For bug reports, include your operating system, app version and the steps that reproduce the problem.
 
 ## Run locally
 
@@ -32,7 +32,13 @@ Run this command from the project directory.
 cargo run --locked --release
 ```
 
-You can also open a saved project directly with `cargo run --locked --release -- path/to/apartment.nook`. Run the tests with `cargo test --locked`.
+You can also open a saved plan or shareable bundle directly with `cargo run --locked --release -- path/to/apartment.nook` (or `.nookbundle`). Run the tests with `cargo test --locked`.
+
+## Projects, saving and sharing
+
+- **Local library & Home gallery**: Clicking **Save project** (`Ctrl+S`) saves immediately to Cozy Nook's local projects folder along with an updated visual preview thumbnail—no file dialog required. Click **← Projects** (or the Cozy Nook logo) to return to the gallery and switch between saved plans.
+- **Shareable bundles (`.nookbundle`)**: Choose **Export shareable bundle (.nookbundle)…** from the project menu or card menu to pack your floor plan together with any custom imported GLB/SH3F models and downloaded package pieces into a single portable archive. Importing a `.nookbundle` automatically installs its bundled furniture locally and opens the plan ready to edit.
+- **Standalone plans (`.nook`)**: Choose **Export plan (.nook)…** (`Ctrl+Shift+S`) to write a lightweight JSON plan file.
 
 ## Edit a plan
 
@@ -42,7 +48,7 @@ Drag a wall sideways to resize its rooms. Connected walls extend along their ori
 
 The inner dimension lines show clear room spans, and the outer lines show the wall footprint. Select a wall to read its centreline length.
 
-Furniture has corner size handles and a round rotation handle. The inspector accepts exact dimensions, position, elevation and angle. Eligible furniture also has a surface material picker. Selected rooms have editable names and floor colours. Rectangular rooms also accept exact inside width and depth. Each finished drag is one undo step. Escape cancels an active gesture.
+Furniture has corner size handles and a round rotation handle. The inspector accepts exact dimensions, position, elevation and angle. Lamp fixtures also expose **Lighting** controls (on/off, brightness, and Kelvin warmth). Eligible furniture has a surface material picker. Selected rooms have editable names, floor colours and ceiling colours. Rectangular rooms also accept exact inside width and depth. Each finished drag is one undo step. Escape cancels an active gesture.
 
 | Action | Shortcut |
 | --- | --- |
@@ -54,11 +60,11 @@ Furniture has corner size handles and a round rotation handle. The inspector acc
 | Rotate furniture / delete | R / Delete |
 | Pan the plan / zoom / fit | Middle drag or Space + drag / scroll / F |
 | Undo / redo | Ctrl+Z / Ctrl+Shift+Z |
-| New / open / save / save as | Ctrl+N / Ctrl+O / Ctrl+S / Ctrl+Shift+S |
+| New / import / save / export .nook | Ctrl+N / Ctrl+O / Ctrl+S / Ctrl+Shift+S |
 
 On macOS, use Command for the Ctrl shortcuts. Plan clipboard operations work inside the running editor.
 
-## Furniture and rendering
+## Furniture, lighting and rendering
 
 The opening apartment uses imported geometry from the Scopia collection. The 30 selected models, their material files, textures and previews ship with the executable. The catalog retains the 12 original procedural pieces for earlier plans. Imported furniture gets a top view rendered from its mesh. [Scopia asset credits](assets/scopia/ATTRIBUTION.md)
 
@@ -68,15 +74,17 @@ Open **Build → Windows** or **Build → Doors** for the wall-opening tool and 
 
 Open **Furnish → Add packages…** to browse the Scopia collection or Poly Haven Home & garden. Each package shows its furnished preview, item dimensions, licence, download size and number of new pieces. Use **Add package** for the whole library, **Add piece** for one item, or **Place** for an installed item. **Show in Furnish** filters the catalogue to that collection.
 
-Scopia uses one 69.5 MB source archive for all 500 pieces. A first installation downloads that archive once. Individual selections control which entries appear in Build and Furnish. Poly Haven offers 167 CC0 pieces, including seating, storage, lighting, plants, appliances and kitchenware. The full collection is 333 MB. Each piece can be downloaded independently. Installed packages work offline, and their meshes load when used in a plan. Reinstall the same packages to open the plan on another computer. [Package credits and contribution format](assets/packages/README.md)
+Scopia uses one 69.5 MB source archive for all 500 pieces. A first installation downloads that archive once. Individual selections control which entries appear in Build and Furnish. Poly Haven offers 167 CC0 pieces, including seating, storage, lighting, plants, appliances and kitchenware. The full collection is 333 MB. Each piece can be downloaded independently. Installed packages work offline, and their meshes load when used in a plan. Use **Export shareable bundle (.nookbundle)…** to move a plan with its custom or package models to another computer. [Package credits and contribution format](assets/packages/README.md)
 
-**Furnish → Import…** accepts Sweet Home 3D libraries containing OBJ models and self-contained static GLB files with triangulated meshes. GLB import uses the active scene, node transforms, metre scale, embedded PNG/JPEG base-colour textures, and metallic/roughness materials. Imported files are cached locally. When transferring a plan that references an external asset, import the same source file on the destination machine. Keep each asset's original license and attribution.
+**Furnish → Import…** accepts Sweet Home 3D libraries containing OBJ models and self-contained static GLB files with triangulated meshes. GLB import uses the active scene, node transforms, metre scale, embedded PNG/JPEG base-colour textures, and metallic/roughness materials. Imported files are cached locally. Keep each asset's original license and attribution.
 
-In **3D**, left-drag to orbit, right-drag or middle-drag to pan, and scroll to zoom. Click a piece to select it, then drag it to move. The floating controls let you move on a single world axis, drag vertically to raise or lower the piece, mirror it left/right or top/bottom in its own frame, and delete it. Drag the circular arrow to turn freely on the floor plane, or click it and drag a coloured ring to rotate about X, Y or Z. **Reset** restores the original orientation and **Done** returns to the object toolbar. Alt + left-drag orbits even over the selection. You can hide walls for access to an interior, adjust the sun direction, and use **Inside room** for an eye-level camera. **Export PNG** saves the live viewport.
+In **3D**, left-drag to orbit, right-drag or middle-drag to pan, and scroll to zoom. Click a piece to select it, then drag it to move. The floating controls let you move on a single world axis, drag vertically to raise or lower the piece, mirror it left/right or top/bottom in its own frame, and delete it. Drag the circular arrow to turn freely on the floor plane, or click it and drag a coloured ring to rotate about X, Y or Z. **Reset** restores the original orientation and **Done** returns to the object toolbar. Alt + left-drag orbits even over the selection.
 
-**Render photo** takes a snapshot of the visible meshes, materials, sun direction and camera for a local Blender Cycles render. Choose Draft (800 px), Fine (1600 px) or Print (2400 px). The editor stays available during rendering. Install Blender 4.2 or newer and make its executable available as `blender`, or set `COZY_NOOK_BLENDER` to its absolute path.
+The 3D inspector includes **Sky & Lighting** (Dawn, Day, Golden, Dusk and Night presets, a continuous 24-hour time slider, compass orientation, and a master interior lights switch) and **Ground & Architecture** (Studio, Lawn grass, or Courtyard stone exterior ground; Auto/On/Off room ceilings that appear automatically at eye level; toggleable walls, baseboards, and crown trim). Placed lamps emit real light in both the live 3D viewport and offline Cycles renders, with per-lamp on/off, brightness, and Kelvin warmth controls.
 
-The editor supports single-storey plans with straight walls. Version 0.2 reads previous `.nook` files and saves the added room, opening and furniture properties in version 2 of the file format.
+Click **Render** in the top bar to path-trace what you are looking at using your local Blender installation (Blender 4.2 or newer, with automatic GPU acceleration when available, physical atmospheric sky, starry night sky with moonlight, architectural window glass, working lamp lights, and AgX tone mapping). Renders default to **Print (2400 px)** and automatically save into Cozy Nook's local `renders/` folder with a timestamped filename; use the **▾** menu beside **Render** to pick Draft (960 px), Fine (1600 px), Print (2400 px), or Ultra (3200 px), export a quick viewport PNG, or open the renders folder. The editor stays responsive during rendering. Make Blender available on `PATH` as `blender`, or set `COZY_NOOK_BLENDER` to its absolute path.
+
+The editor supports single-storey plans with straight walls and reads all previous `.nook` file versions (`1` through `5`).
 
 ## Painting surfaces
 

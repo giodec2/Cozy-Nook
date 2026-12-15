@@ -1,3 +1,4 @@
+mod bundle;
 mod catalog;
 mod catalog_menu;
 mod editing;
@@ -5,8 +6,10 @@ mod editor;
 mod finishes;
 mod gizmo;
 mod glb;
+mod home;
 mod input;
 mod library_browser;
+mod lighting;
 mod model;
 mod packages;
 mod paint_ui;
@@ -15,6 +18,7 @@ mod picking;
 mod plan;
 mod pose;
 mod scene;
+mod storage;
 mod surface_render;
 mod taxonomy;
 mod top_view;
@@ -27,16 +31,31 @@ use bevy::{
 };
 use bevy_egui::{EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass, PrimaryEguiContext};
 
-use editor::{Action, Editor};
+use editor::{Action, Editor, Screen};
 
 fn main() {
-    let catalog = catalog::Catalog::default();
+    let mut catalog = catalog::Catalog::default();
     let mut editor = Editor::new(catalog.example());
     if let Some(path) = std::env::args_os().nth(1).map(std::path::PathBuf::from) {
-        match model::Project::load(&path) {
-            Ok(project) => editor.open_document(project, Some(path)),
-            Err(error) => editor.notify(error, true),
+        let is_bundle = path.extension().is_some_and(|e| {
+            e.eq_ignore_ascii_case("nookbundle") || e.eq_ignore_ascii_case("zip")
+        });
+        if is_bundle {
+            editor.open_external_path(&path, Some(&mut catalog));
+        } else {
+            match model::Project::load(&path) {
+                Ok(project) => {
+                    editor.open_document(project, Some(path));
+                    editor.screen = Screen::Editor;
+                }
+                Err(error) => {
+                    editor.screen = Screen::Home;
+                    editor.notify(error, true);
+                }
+            }
         }
+    } else {
+        editor.screen = Screen::Home;
     }
     App::new()
         .insert_resource(WinitSettings {
@@ -82,6 +101,7 @@ fn main() {
         .add_plugins(scene::ScenePlugin)
         .init_resource::<photo::PhotoJob>()
         .init_resource::<library_browser::LibraryBrowser>()
+        .init_resource::<home::HomeState>()
         .add_systems(Last, photo::update)
         .add_systems(EguiPrimaryContextPass, ui::draw)
         .add_systems(Update, handle_window_close)

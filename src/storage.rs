@@ -1,0 +1,619 @@
+//! Local project library storage, automatic renders directory, and plan thumbnail generation.
+use std::{
+    fs,
+    io::{Cursor, Write},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use image::{ImageFormat, Rgba, RgbaImage};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::model::{OpeningKind, Point, Project};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMeta {
+    pub id: String,
+    pub name: String,
+    pub updated_unix: u64,
+    pub rooms: usize,
+    pub area_m2: f64,
+    pub furniture: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct ProjectSummary {
+    pub meta: ProjectMeta,
+    pub preview_path: PathBuf,
+    pub preview_mtime: u64,
+}
+
+pub fn app_data_dir() -> Result<PathBuf, String> {
+    directories::ProjectDirs::from("", "", "cozy-nook")
+        .map(|d| d.data_local_dir().to_path_buf())
+        .ok_or_else(|| "Could not locate Cozy Nook's local storage folder.".into())
+}
+
+pub fn projects_dir() -> Result<PathBuf, String> {
+    Ok(app_data_dir()?.join("projects"))
+}
+
+pub fn renders_dir() -> Result<PathBuf, String> {
+    Ok(app_data_dir()?.join("renders"))
+}
+
+pub fn libraries_dir() -> Result<PathBuf, String> {
+    Ok(app_data_dir()?.join("libraries"))
+}
+
+pub fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn now_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
+}
+
+pub fn valid_project_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 96
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn new_project_id(name: &str) -> String {
+    let ms = now_millis();
+    let mut hasher = Sha256::new();
+    hasher.update(ms.to_le_bytes());
+    hasher.update(name.as_bytes());
+    hasher.update(std::process::id().to_le_bytes());
+    let digest = format!("{:x}", hasher.finalize());
+    format!("p-{ms:x}-{}", &digest[..8])
+}
+
+fn atomic_write(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("Could not create folder: {e}"))?;
+    let mut staged =
+        tempfile::NamedTempFile::new_in(dir).map_err(|e| format!("Could not stage file: {e}"))?;
+    staged
+        .write_all(bytes)
+        .and_then(|()| staged.as_file().sync_all())
+        .map_err(|e| format!("Could not write file: {e}"))?;
+    staged
+        .persist(path)
+        .map_err(|e| format!("Could not save file: {e}"))?;
+    Ok(())
+}
+
+fn file_mtime(path: &Path) -> u64 {
+    fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs())
+}
+
+fn compute_meta(id: String, project: &Project, updated_unix: u64) -> ProjectMeta {
+    let faces = project.faces();
+    let area_m2 = faces.iter().map(|r| r.area()).sum();
+    ProjectMeta {
+        id,
+        name: project.name.clone(),
+        updated_unix,
+        rooms: faces.len(),
+        area_m2,
+        furniture: project.furniture.len(),
+    }
+}
+
+pub fn save_local_project_in(
+    root: &Path,
+    existing_id: Option<&str>,
+    project: &Project,
+    preview_png: Option<&[u8]>,
+) -> Result<ProjectSummary, String> {
+    project.validate()?;
+    let id = match existing_id {
+        Some(id) if valid_project_id(id) => id.to_owned(),
+        _ => new_project_id(&project.name),
+    };
+    let dir = root.join(&id);
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not create project folder: {e}"))?;
+    let project_path = dir.join("project.nook");
+    project.save(&project_path)?;
+    let meta = compute_meta(id.clone(), project, now_unix());
+    let meta_bytes =
+        serde_json::to_vec_pretty(&meta).map_err(|e| format!("Could not encode metadata: {e}"))?;
+    atomic_write(&dir, &dir.join("meta.json"), &meta_bytes)?;
+    let preview_path = dir.join("preview.png");
+    if let Some(bytes) = preview_png {
+        atomic_write(&dir, &preview_path, bytes)?;
+    } else if !preview_path.exists() {
+        let thumb = render_plan_thumbnail(project);
+        let _ = atomic_write(&dir, &preview_path, &thumb);
+    }
+    let preview_mtime = file_mtime(&preview_path);
+    Ok(ProjectSummary {
+        meta,
+        preview_path,
+        preview_mtime,
+    })
+}
+
+pub fn save_preview_bytes_in(
+    root: &Path,
+    id: &str,
+    png_bytes: &[u8],
+) -> Result<PathBuf, String> {
+    if !valid_project_id(id) {
+        return Err("Invalid project identifier.".into());
+    }
+    let dir = root.join(id);
+    if !dir.is_dir() {
+        return Err("Project folder no longer exists.".into());
+    }
+    let preview_path = dir.join("preview.png");
+    atomic_write(&dir, &preview_path, png_bytes)?;
+    Ok(preview_path)
+}
+
+pub fn list_projects_in(root: &Path) -> Vec<ProjectSummary> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut list = Vec::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let Some(id) = dir.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+            continue;
+        };
+        if !valid_project_id(&id) {
+            continue;
+        }
+        let project_path = dir.join("project.nook");
+        if !project_path.is_file() {
+            continue;
+        }
+        let meta_path = dir.join("meta.json");
+        let meta = fs::read(&meta_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<ProjectMeta>(&b).ok())
+            .filter(|m| m.id == id)
+            .or_else(|| {
+                let project = Project::load(&project_path).ok()?;
+                Some(compute_meta(id.clone(), &project, file_mtime(&project_path)))
+            });
+        let Some(meta) = meta else {
+            continue;
+        };
+        let preview_path = dir.join("preview.png");
+        let preview_mtime = file_mtime(&preview_path);
+        list.push(ProjectSummary {
+            meta,
+            preview_path,
+            preview_mtime,
+        });
+    }
+    list.sort_by(|a, b| {
+        b.meta
+            .updated_unix
+            .cmp(&a.meta.updated_unix)
+            .then_with(|| a.meta.name.cmp(&b.meta.name))
+    });
+    list
+}
+
+pub fn load_local_project_in(root: &Path, id: &str) -> Result<Project, String> {
+    if !valid_project_id(id) {
+        return Err("Invalid project identifier.".into());
+    }
+    Project::load(&root.join(id).join("project.nook"))
+}
+
+pub fn delete_local_project_in(root: &Path, id: &str) -> Result<(), String> {
+    if !valid_project_id(id) {
+        return Err("Invalid project identifier.".into());
+    }
+    let dir = root.join(id);
+    if dir.is_dir() {
+        fs::remove_dir_all(&dir).map_err(|e| format!("Could not delete project: {e}"))?;
+    }
+    Ok(())
+}
+
+pub fn duplicate_local_project_in(root: &Path, id: &str) -> Result<ProjectSummary, String> {
+    let mut project = load_local_project_in(root, id)?;
+    let copy_name = format!("{} (copy)", project.name.trim());
+    project.name = copy_name.chars().take(120).collect();
+    let preview = fs::read(root.join(id).join("preview.png")).ok();
+    save_local_project_in(root, None, &project, preview.as_deref())
+}
+
+pub fn sanitize_filename(name: &str, fallback: &str) -> String {
+    let cleaned: String = name
+        .trim()
+        .chars()
+        .take(64)
+        .map(|c| {
+            if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        fallback.into()
+    } else {
+        trimmed.into()
+    }
+}
+
+/// Convert unix timestamp (seconds) into `(year, month, day, hour, minute, second)` UTC.
+fn unix_to_ymd_hms(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
+    let days = (secs / 86_400) as i64;
+    let rem = (secs % 86_400) as u32;
+    let hour = rem / 3600;
+    let minute = (rem % 3600) / 60;
+    let second = rem % 60;
+    // Howard Hinnant's civil_from_days algorithm (exact proleptic Gregorian calendar).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    let year = y + i64::from(m <= 2);
+    (year, m, d, hour, minute, second)
+}
+
+pub fn next_render_path_in(renders_dir: &Path, project_name: &str) -> Result<PathBuf, String> {
+    fs::create_dir_all(renders_dir)
+        .map_err(|e| format!("Could not create renders folder: {e}"))?;
+    let stem = sanitize_filename(project_name, "Cozy Nook");
+    let (y, mo, d, h, mi, s) = unix_to_ymd_hms(now_unix());
+    let base = format!("{stem}_{y:04}-{mo:02}-{d:02}_{h:02}-{mi:02}-{s:02}");
+    let mut candidate = renders_dir.join(format!("{base}.png"));
+    let mut suffix = 2u32;
+    while candidate.exists() {
+        candidate = renders_dir.join(format!("{base}_{suffix}.png"));
+        suffix += 1;
+    }
+    Ok(candidate)
+}
+
+pub fn count_renders_in(renders_dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(renders_dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|e| {
+            e.path()
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        })
+        .count()
+}
+
+pub fn format_relative_time(updated_unix: u64) -> String {
+    if updated_unix == 0 {
+        return "Saved".into();
+    }
+    let now = now_unix();
+    let diff = now.saturating_sub(updated_unix);
+    if diff < 60 {
+        "Just now".into()
+    } else if diff < 3600 {
+        format!("{}m ago", diff / 60)
+    } else if diff < 86_400 {
+        format!("{}h ago", diff / 3600)
+    } else if diff < 86_400 * 7 {
+        format!("{}d ago", diff / 86_400)
+    } else {
+        let (y, m, d, ..) = unix_to_ymd_hms(updated_unix);
+        let months = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        let mon = months.get((m.saturating_sub(1)) as usize).copied().unwrap_or("");
+        format!("{mon} {d}, {y}")
+    }
+}
+
+pub fn open_path(path: &Path) -> Result<(), String> {
+    if path.is_dir() {
+        let _ = fs::create_dir_all(path);
+    }
+    #[cfg(target_os = "linux")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(path);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(path);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("explorer");
+        c.arg(path);
+        c
+    };
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Could not open {}: {e}", path.display()))
+}
+
+/// Fast CPU renderer producing a clean `640x400` architectural floor-plan thumbnail PNG.
+pub fn render_plan_thumbnail(project: &Project) -> Vec<u8> {
+    const W: u32 = 640;
+    const H: u32 = 400;
+    let paper = Rgba([252, 251, 246, 255]);
+    let grid = Rgba([238, 242, 234, 255]);
+    let wall_fill = Rgba([44, 62, 53, 255]);
+    let door_fill = Rgba([252, 251, 246, 255]);
+    let window_fill = Rgba([186, 212, 224, 255]);
+
+    let mut img = RgbaImage::from_pixel(W, H, paper);
+    // Subtle blueprint grid
+    for y in (0..H).step_by(20) {
+        for x in 0..W {
+            img.put_pixel(x, y, grid);
+        }
+    }
+    for x in (0..W).step_by(20) {
+        for y in 0..H {
+            img.put_pixel(x, y, grid);
+        }
+    }
+
+    let Some((min, max)) = project.bounds() else {
+        return encode_png(&img);
+    };
+    let span_x = (max.x - min.x).max(0.5);
+    let span_y = (max.y - min.y).max(0.5);
+    let pad = 42.0;
+    let scale = ((W as f64 - pad * 2.0) / span_x).min((H as f64 - pad * 2.0) / span_y);
+    let cx = (min.x + max.x) * 0.5;
+    let cy = (min.y + max.y) * 0.5;
+    let to_px = |p: Point| -> (f64, f64) {
+        (
+            (p.x - cx) * scale + W as f64 * 0.5,
+            (p.y - cy) * scale + H as f64 * 0.5,
+        )
+    };
+
+    // 1. Rooms (scanline filled polygons)
+    for room in project.faces() {
+        let color = project.style(&room).map_or(project.floor, |s| s.floor);
+        let poly: Vec<_> = room.polygon.iter().map(|&p| to_px(p)).collect();
+        fill_polygon(&mut img, &poly, Rgba([color[0], color[1], color[2], 255]));
+    }
+
+    // 2. Furniture footprints (sort corners cyclically around centroid so quad never self-intersects)
+    for item in &project.furniture {
+        let mut corners: Vec<_> = item.floor_corners().into_iter().map(to_px).collect();
+        if corners.len() >= 3 {
+            let mx = corners.iter().map(|p| p.0).sum::<f64>() / corners.len() as f64;
+            let my = corners.iter().map(|p| p.1).sum::<f64>() / corners.len() as f64;
+            corners.sort_by(|a, b| {
+                (a.1 - my)
+                    .atan2(a.0 - mx)
+                    .total_cmp(&(b.1 - my).atan2(b.0 - mx))
+            });
+        }
+        // Blend slightly toward warm sand so dark-mesh imports read cleanly on plan cards
+        let lift = |c: u8| ((u16::from(c) * 3 + 215) / 4) as u8;
+        let fill = Rgba([lift(item.color[0]), lift(item.color[1]), lift(item.color[2]), 255]);
+        fill_polygon(&mut img, &corners, fill);
+        let border = Rgba([
+            fill[0].saturating_sub(42),
+            fill[1].saturating_sub(42),
+            fill[2].saturating_sub(42),
+            255,
+        ]);
+        for i in 0..corners.len() {
+            draw_thick_segment(
+                &mut img,
+                corners[i],
+                corners[(i + 1) % corners.len()],
+                1.4,
+                border,
+            );
+        }
+    }
+
+    // 3. Walls (plus rounded corner caps so miter joints stay watertight)
+    for wall in &project.walls {
+        let a = to_px(wall.a);
+        let b = to_px(wall.b);
+        let thick = (wall.thickness * scale).clamp(3.0, 26.0);
+        draw_thick_segment(&mut img, a, b, thick, wall_fill);
+        fill_disc(&mut img, a, thick * 0.5, wall_fill);
+        fill_disc(&mut img, b, thick * 0.5, wall_fill);
+    }
+
+    // 4. Doors & windows
+    let swing_color = Rgba([92, 114, 102, 255]);
+    for opening in &project.openings {
+        let Some(wall) = project.walls.iter().find(|w| w.id == opening.wall) else {
+            continue;
+        };
+        let p0 = to_px(wall.point_at(opening.offset - opening.width * 0.5));
+        let p1 = to_px(wall.point_at(opening.offset + opening.width * 0.5));
+        let thick = (wall.thickness * scale).clamp(3.0, 26.0);
+        let col = if opening.kind == OpeningKind::Window {
+            window_fill
+        } else {
+            door_fill
+        };
+        draw_thick_segment(&mut img, p0, p1, thick + 1.0, col);
+        if opening.kind == OpeningKind::Door {
+            let (hinge, dir) = opening.leaf();
+            let axis = (wall.b - wall.a) / wall.length();
+            let left = Point::new(-axis.y, axis.x);
+            let origin = wall.point_at(opening.offset + hinge);
+            let tip = origin + (axis * dir.x + left * dir.y) * opening.width;
+            draw_thick_segment(&mut img, to_px(origin), to_px(tip), 1.8, swing_color);
+        }
+    }
+
+    encode_png(&img)
+}
+
+fn fill_disc(img: &mut RgbaImage, center: (f64, f64), radius: f64, color: Rgba<u8>) {
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    let r2 = radius * radius;
+    let x0 = (center.0 - radius).floor().clamp(0.0, (w - 1) as f64) as i32;
+    let x1 = (center.0 + radius).ceil().clamp(0.0, (w - 1) as f64) as i32;
+    let y0 = (center.1 - radius).floor().clamp(0.0, (h - 1) as f64) as i32;
+    let y1 = (center.1 + radius).ceil().clamp(0.0, (h - 1) as f64) as i32;
+    for y in y0..=y1 {
+        let dy = y as f64 + 0.5 - center.1;
+        for x in x0..=x1 {
+            let dx = x as f64 + 0.5 - center.0;
+            if dx * dx + dy * dy <= r2 {
+                img.put_pixel(x as u32, y as u32, color);
+            }
+        }
+    }
+}
+
+fn fill_polygon(img: &mut RgbaImage, poly: &[(f64, f64)], color: Rgba<u8>) {
+    if poly.len() < 3 {
+        return;
+    }
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    let min_y = poly
+        .iter()
+        .map(|p| p.1)
+        .fold(f64::INFINITY, f64::min)
+        .floor()
+        .clamp(0.0, (h - 1) as f64) as i32;
+    let max_y = poly
+        .iter()
+        .map(|p| p.1)
+        .fold(f64::NEG_INFINITY, f64::max)
+        .ceil()
+        .clamp(0.0, (h - 1) as f64) as i32;
+    let mut xs = Vec::new();
+    for y in min_y..=max_y {
+        let sy = y as f64 + 0.5;
+        xs.clear();
+        for i in 0..poly.len() {
+            let (x0, y0) = poly[i];
+            let (x1, y1) = poly[(i + 1) % poly.len()];
+            if (y0 > sy) != (y1 > sy) {
+                xs.push(x0 + (sy - y0) * (x1 - x0) / (y1 - y0));
+            }
+        }
+        xs.sort_by(f64::total_cmp);
+        for span in xs.chunks_exact(2) {
+            let x_start = span[0].floor().clamp(0.0, (w - 1) as f64) as i32;
+            let x_end = span[1].ceil().clamp(0.0, (w - 1) as f64) as i32;
+            for x in x_start..=x_end {
+                img.put_pixel(x as u32, y as u32, color);
+            }
+        }
+    }
+}
+
+fn draw_thick_segment(
+    img: &mut RgbaImage,
+    a: (f64, f64),
+    b: (f64, f64),
+    thickness: f64,
+    color: Rgba<u8>,
+) {
+    let dx = b.0 - a.0;
+    let dy = b.1 - a.1;
+    let len = dx.hypot(dy);
+    if len < 1e-4 {
+        return;
+    }
+    let nx = -dy / len * (thickness * 0.5);
+    let ny = dx / len * (thickness * 0.5);
+    let poly = [
+        (a.0 + nx, a.1 + ny),
+        (b.0 + nx, b.1 + ny),
+        (b.0 - nx, b.1 - ny),
+        (a.0 - nx, a.1 - ny),
+    ];
+    fill_polygon(img, &poly, color);
+}
+
+pub fn encode_png(img: &RgbaImage) -> Vec<u8> {
+    let mut buf = Cursor::new(Vec::new());
+    let _ = img.write_to(&mut buf, ImageFormat::Png);
+    buf.into_inner()
+}
+
+/// Resize an arbitrary RGBA image (such as a 3D viewport capture) to a clean 640×400 cover thumbnail PNG.
+pub fn crop_preview_png(image: &bevy::prelude::Image) -> Result<Vec<u8>, String> {
+    let dyn_img = image
+        .clone()
+        .try_into_dynamic()
+        .map_err(|e| e.to_string())?;
+    let resized = dyn_img.resize_to_fill(640, 400, image::imageops::FilterType::Triangle);
+    Ok(encode_png(&resized.to_rgba8()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_project_lifecycle_save_rename_duplicate_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = Project::demo();
+        let saved = save_local_project_in(dir.path(), None, &p, None).unwrap();
+        assert!(dir.path().join(&saved.meta.id).join("project.nook").is_file());
+        assert!(saved.preview_path.is_file());
+        assert_eq!(saved.meta.rooms, 2);
+
+        // Renaming preserves stable project ID and does not duplicate
+        p.name = "Renamed Loft".into();
+        let updated = save_local_project_in(dir.path(), Some(&saved.meta.id), &p, None).unwrap();
+        assert_eq!(updated.meta.id, saved.meta.id);
+        assert_eq!(list_projects_in(dir.path()).len(), 1);
+        assert_eq!(load_local_project_in(dir.path(), &saved.meta.id).unwrap(), p);
+
+        // Duplicate creates a second independent entry
+        let dup = duplicate_local_project_in(dir.path(), &saved.meta.id).unwrap();
+        assert_ne!(dup.meta.id, saved.meta.id);
+        assert_eq!(list_projects_in(dir.path()).len(), 2);
+
+        // Delete removes only the target entry
+        delete_local_project_in(dir.path(), &dup.meta.id).unwrap();
+        assert_eq!(list_projects_in(dir.path()).len(), 1);
+    }
+
+    #[test]
+    fn render_paths_create_unique_png_files_in_renders_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let renders = dir.path().join("renders");
+        let p1 = next_render_path_in(&renders, "The Elm Apartment!").unwrap();
+        assert!(renders.is_dir());
+        assert_eq!(p1.extension().and_then(|e| e.to_str()), Some("png"));
+        fs::write(&p1, b"x").unwrap();
+        let p2 = next_render_path_in(&renders, "The Elm Apartment!").unwrap();
+        assert_ne!(p1, p2);
+        assert_eq!(count_renders_in(&renders), 1);
+    }
+}

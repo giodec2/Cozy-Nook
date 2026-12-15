@@ -941,6 +941,7 @@ mod tests {
             anchor: Point::new(2., 1.5),
             name: "Kitchen".into(),
             floor: color,
+            ceiling: crate::model::default_ceiling_color(),
         });
         let mut e = Editor::new(p.clone());
         e.select(Some(Selection::Room(0)));
