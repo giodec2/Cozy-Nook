@@ -1,6 +1,6 @@
 use crate::{
     catalog::{Catalog, ImportedLibrary, ModelPart},
-    editor::{Editor, Shelf},
+    editor::{BuildPage, Editor, Shelf},
     packages::{self, PACKS, Transfer},
     ui::{ACCENT, INK, MUTED, PAPER, serif},
 };
@@ -9,7 +9,7 @@ use bevy_egui::egui::{
     self, Align, Align2, Color32, FontId, Layout, Rect, RichText, Sense, Stroke, StrokeKind, vec2,
 };
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     sync::{Arc, Mutex, atomic::Ordering, mpsc},
     time::Duration,
 };
@@ -24,16 +24,30 @@ type MeshResults = Vec<(String, Result<Vec<ModelPart>, String>)>;
 #[derive(Resource, Default)]
 pub struct LibraryBrowser {
     pub open: bool,
+    pub repair_open: bool,
+    pub unavailable: BTreeMap<String, String>,
     pack: usize,
     query: String,
     download: Option<Download>,
     seen: Option<(u64, u64, Option<String>)>,
     loading: Option<Mutex<mpsc::Receiver<MeshResults>>>,
+    requested: HashSet<String>,
     failed: HashSet<String>,
     resident: HashSet<String>,
     message: Option<(String, bool)>,
 }
 impl LibraryBrowser {
+    /// A bundle or direct import can repair a failed download without adding a
+    /// new catalogue ID. Ignore stale results for the files it replaced.
+    pub fn register(&mut self, catalog: &mut Catalog, library: ImportedLibrary) -> usize {
+        for item in &library.items {
+            self.failed.remove(&item.id);
+            self.requested.remove(&item.id);
+        }
+        self.seen = None;
+        catalog.install(library)
+    }
+
     pub fn poll(&mut self, ctx: &egui::Context, editor: &mut Editor, catalog: &mut Catalog) {
         if let Some(task) = &self.download {
             let result = task.result.lock().unwrap().try_recv();
@@ -44,9 +58,7 @@ impl LibraryBrowser {
                 let (message, error) = match result {
                     Ok(lib) => {
                         let name = lib.name.clone();
-                        let n = catalog.install(lib);
-                        self.failed.clear();
-                        self.seen = None;
+                        let n = self.register(catalog, lib);
                         (
                             format!(
                                 "{name} · {n} new {} added",
@@ -65,28 +77,34 @@ impl LibraryBrowser {
             let result = worker.lock().unwrap().try_recv();
             if !matches!(result, Err(mpsc::TryRecvError::Empty)) {
                 self.loading = None;
+                self.seen = None;
                 match result {
                     Ok(models) => {
                         for (id, r) in models {
+                            if !self.requested.remove(&id) {
+                                continue;
+                            }
                             match r {
-                                Ok(mesh) => {
-                                    if let Some(item) =
-                                        catalog.items.iter_mut().find(|i| i.id == id)
-                                    {
-                                        item.model = mesh;
+                                Ok(mesh) if !mesh.is_empty() => {
+                                    if catalog.set_geometry(&id, mesh) {
                                         self.resident.insert(id);
-                                        catalog.generation += 1;
                                     }
                                 }
-                                Err(e) => {
+                                other => {
                                     self.failed.insert(id);
-                                    editor.notify(e, true);
+                                    editor.notify(
+                                        other.err().unwrap_or_else(|| {
+                                            "This model contains no geometry.".into()
+                                        }),
+                                        true,
+                                    );
                                 }
                             }
                         }
                     }
                     Err(_) => editor.notify("Furniture loading was interrupted.", true),
                 }
+                self.failed.extend(self.requested.drain());
             }
         }
         let state = (
@@ -96,12 +114,12 @@ impl LibraryBrowser {
         );
         if self.loading.is_none() && self.seen.as_ref() != Some(&state) {
             self.seen = Some(state);
+            self.unavailable = self.missing(editor, catalog);
             let active: HashSet<_> = editor
                 .project
-                .furniture
-                .iter()
-                .map(|f| &f.asset)
-                .chain(editor.placement.iter())
+                .asset_ids()
+                .chain(editor.placement.as_deref())
+                .filter(|_| editor.screen == crate::editor::Screen::Editor)
                 .filter_map(|id| catalog.get(id))
                 .map(|item| item.id.clone())
                 .collect();
@@ -111,9 +129,7 @@ impl LibraryBrowser {
                 if active.contains(id) {
                     return true;
                 }
-                if let Some(item) = catalog.items.iter_mut().find(|i| i.id == *id) {
-                    item.model.clear();
-                }
+                catalog.set_geometry(id, vec![]);
                 editor.top_views.remove(id);
                 false
             });
@@ -127,6 +143,7 @@ impl LibraryBrowser {
                 .collect();
             if !wanted.is_empty() {
                 let (tx, rx) = mpsc::channel();
+                self.requested = wanted.clone();
                 self.loading = Some(Mutex::new(rx));
                 let ctx = ctx.clone();
                 std::thread::spawn(move || {
@@ -142,6 +159,127 @@ impl LibraryBrowser {
         if self.download.is_some() || self.loading.is_some() {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
+    }
+
+    fn missing(&self, editor: &Editor, catalog: &Catalog) -> BTreeMap<String, String> {
+        editor
+            .project
+            .asset_refs()
+            .filter(|(id, _)| id.contains(':'))
+            .filter_map(|(id, name)| {
+                let id = crate::catalog::canonical_id(id);
+                if let Some(item) = catalog.get(&id)
+                    && (!item.model.is_empty() || !self.failed.contains(&item.id))
+                {
+                    return None;
+                }
+                Some((id.into_owned(), name.to_owned()))
+            })
+            .collect()
+    }
+
+    pub fn loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    /// Returns true only for the explicit, non-destructive placeholder render.
+    pub fn repair(&mut self, ctx: &egui::Context, editor: &mut Editor) -> bool {
+        if !self.repair_open {
+            return false;
+        }
+        if self.unavailable.is_empty() && !self.loading() {
+            self.repair_open = false;
+            return false;
+        }
+        let busy = self.installing() || editor.import_busy() || self.loading();
+        let mut render = false;
+        let mut download = None;
+        let modal = egui::Modal::new(egui::Id::new("repair_models")).show(ctx, |ui| {
+            ui.set_width(440.);
+            ui.label(RichText::new("Restore missing models").font(FontId::new(28., serif())));
+            ui.label(
+                "Your layout is intact. Download a missing piece or locate its GLB or SH3F file.",
+            );
+            ui.separator();
+            download = self.repair_items(ui, ctx, editor, busy);
+            if busy {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Loading models…");
+                });
+            } else if let Some((msg, true, _)) = &editor.status {
+                ui.colored_label(crate::ui::ERROR, msg);
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Keep editing").clicked() {
+                    self.repair_open = false;
+                }
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Render with placeholders"))
+                    .clicked()
+                {
+                    render = true;
+                    self.repair_open = false;
+                }
+            });
+        });
+        if modal.should_close() {
+            self.repair_open = false;
+        }
+        if let Some((pack, idx)) = download {
+            self.pack = pack;
+            self.install(ctx, Some(idx));
+        }
+        render
+    }
+
+    fn repair_items(
+        &self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        editor: &mut Editor,
+        busy: bool,
+    ) -> Option<(usize, usize)> {
+        let mut download = None;
+        egui::ScrollArea::vertical()
+            .max_height(240.)
+            .show(ui, |ui| {
+                for (id, name) in &self.unavailable {
+                    ui.horizontal(|ui| {
+                        ui.add_sized([210., 30.], egui::Label::new(name).truncate())
+                            .on_hover_text(id);
+                        if let Some((pack, idx)) = PACKS.iter().enumerate().find_map(|(n, p)| {
+                            p.items.iter().position(|i| i.id == *id).map(|i| (n, i))
+                        }) {
+                            let package = &PACKS[pack];
+                            let size = package
+                                .archive
+                                .as_ref()
+                                .map_or_else(|| package.items[idx].bytes(), |a| a.bytes);
+                            if ui
+                                .add_enabled(
+                                    !busy,
+                                    egui::Button::new(format!("Restore · {}", mb(size))),
+                                )
+                                .on_hover_text(&package.name)
+                                .clicked()
+                            {
+                                download = Some((pack, idx));
+                            }
+                        } else if ui
+                            .add_enabled(!busy, egui::Button::new("Locate original…"))
+                            .clicked()
+                            && let Some(path) = rfd::FileDialog::new()
+                                .add_filter("Model library", &["glb", "sh3f"])
+                                .pick_file()
+                        {
+                            editor.start_import(ctx, Some(path));
+                        }
+                    });
+                }
+            });
+        download
     }
 
     pub fn installing(&self) -> bool {
@@ -381,7 +519,7 @@ impl LibraryBrowser {
                                             crate::taxonomy::build_section(&p.room)
                                         {
                                             editor.shelf = Shelf::Build;
-                                            editor.build_page = Some(section);
+                                            editor.build_page = Some(BuildPage::Library(section));
                                             editor.build_query.clear();
                                         } else {
                                             editor.shelf = Shelf::Furnish;
@@ -540,6 +678,50 @@ fn image_cover(ui: &egui::Ui, rect: Rect, t: &egui::TextureHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unavailable_models_offer_repair_without_flagging_healthy_or_loading_models() {
+        let mut catalog = Catalog::default();
+        let editor = Editor::new(catalog.example());
+        let mut browser = LibraryBrowser::default();
+        let id = editor.project.furniture[0].asset.clone();
+        assert!(
+            browser
+                .missing(&editor, &Catalog::from_items(vec![]))
+                .contains_key(&id)
+        );
+        let geometry =
+            std::mem::take(&mut catalog.items.iter_mut().find(|i| i.id == id).unwrap().model);
+        assert!(browser.missing(&editor, &catalog).is_empty());
+        browser.failed.insert(id.clone());
+        assert!(browser.missing(&editor, &catalog).contains_key(&id));
+        assert!(catalog.set_geometry(&id, geometry));
+        assert!(browser.missing(&editor, &catalog).is_empty());
+    }
+
+    #[test]
+    fn repairing_an_installed_piece_invalidates_failed_and_pending_loads() {
+        let pack = PACKS.iter().find(|pack| pack.archive.is_none()).unwrap();
+        let item = &pack.items[0];
+        let mut catalog = Catalog::from_items(vec![item.metadata(pack)]);
+        let mut browser = LibraryBrowser::default();
+        browser.failed.insert(item.id.clone());
+        browser.requested.insert(item.id.clone());
+        browser.seen = Some((1, catalog.generation, None));
+        let count = browser.register(
+            &mut catalog,
+            ImportedLibrary {
+                name: pack.name.clone(),
+                id: pack.key.clone(),
+                items: vec![item.metadata(pack)],
+                skipped: 0,
+            },
+        );
+        assert_eq!(count, 0);
+        assert!(browser.seen.is_none());
+        assert!(!browser.failed.contains(&item.id));
+        assert!(!browser.requested.contains(&item.id));
+    }
+
     #[test]
     fn selector_stays_on_screen_with_a_status_and_a_long_catalogue() {
         let catalog = Catalog::default();

@@ -104,7 +104,7 @@ def texture(material, index, color_space):
 
 def setup_world():
     scene.world = bpy.data.worlds.new("Sky")
-    if hasattr(scene.world, "use_nodes") and not scene.world.use_nodes:
+    if scene.world.node_tree is None:
         scene.world.use_nodes = True
     nt = scene.world.node_tree
     nodes = nt.nodes
@@ -235,12 +235,42 @@ setup_world()
 materials = []
 for m in data["materials"]:
     mat = bpy.data.materials.new("Finish")
-    if hasattr(mat, "use_nodes") and not mat.use_nodes:
+    if mat.node_tree is None:
         mat.use_nodes = True
     nodes = mat.node_tree.nodes
     link = mat.node_tree.links.new
     out = next((n for n in nodes if n.type == "OUTPUT_MATERIAL"), None)
     shader = nodes.get("Principled BSDF")
+
+    if m.get("water", False):
+        shader.inputs["Base Color"].default_value = (0.70, 0.93, 0.97, 1.0)
+        shader.inputs["Roughness"].default_value = 0.045
+        shader.inputs["IOR"].default_value = 1.333
+        shader.inputs["Transmission Weight"].default_value = 0.98
+        absorption = nodes.new("ShaderNodeVolumeAbsorption")
+        absorption.inputs["Color"].default_value = (0.05, 0.67, 0.80, 1.0)
+        absorption.inputs["Density"].default_value = 0.42
+        link(absorption.outputs["Volume"], out.inputs["Volume"])
+        # Keep the liner sunlit when reflective caustics are disabled.
+        light_path = nodes.new("ShaderNodeLightPath")
+        shadow = nodes.new("ShaderNodeBsdfTransparent")
+        shade = nodes.new("ShaderNodeMixShader")
+        link(light_path.outputs["Is Shadow Ray"], shade.inputs[0])
+        link(shader.outputs["BSDF"], shade.inputs[1])
+        link(shadow.outputs["BSDF"], shade.inputs[2])
+        link(shade.outputs["Shader"], out.inputs["Surface"])
+        waves = nodes.new("ShaderNodeTexNoise")
+        waves.inputs["Scale"].default_value = 2.8
+        waves.inputs["Detail"].default_value = 3.5
+        geom = nodes.new("ShaderNodeNewGeometry")
+        link(geom.outputs["Position"], waves.inputs["Vector"])
+        ripples = nodes.new("ShaderNodeBump")
+        ripples.inputs["Strength"].default_value = 0.19
+        ripples.inputs["Distance"].default_value = 0.12
+        link(waves.outputs["Fac"], ripples.inputs["Height"])
+        link(ripples.outputs["Normal"], shader.inputs["Normal"])
+        materials.append(mat)
+        continue
 
     if m.get("glass", False):
         # Architectural glass: crystal-clear sunlight transmission + realistic Fresnel reflections.
@@ -394,14 +424,14 @@ for item in data["objects"]:
     # Allow internal lamp bulb light to radiate cleanly through lit lampshades.
     if item.get("lamp_shade", False) and hasattr(obj, "visible_shadow"):
         obj.visible_shadow = False
-    # Auto-cutaway ceilings stay transparent to camera rays from above while still
-    # blocking overhead sunlight and bouncing interior light so camera motion never alters lighting.
-    if item.get("camera_hidden", False) and hasattr(obj, "visible_camera"):
-        obj.visible_camera = False
+    # In a cutaway photo open the ceiling to skylight as well as the camera.
+    # Otherwise deep rooms are nearly black in daylight. Eye-level shots keep it.
+    if item.get("camera_hidden", False):
+        obj.hide_render = True
 
 def lamp_linear(c):
     # Natural camera white-balance adaptation: warm and inviting without oversaturating orange.
-    return max(0.0, min(1.0, float(c))) ** 1.55
+    return max(0.0, min(1.0, float(c))) ** 1.15
 
 
 # Practical interior & exterior lamp light sources.
@@ -427,4 +457,12 @@ scene.render.resolution_x, scene.render.resolution_y = data["resolution"]
 scene.render.resolution_percentage = 100
 scene.render.image_settings.file_format = "PNG"
 scene.render.filepath = str(folder / "photo.png")
-bpy.ops.render.render(write_still=True)
+try:
+    bpy.ops.render.render(write_still=True)
+except RuntimeError:
+    # Drivers can expose a GPU yet run out of memory when the scene is loaded.
+    if active_device == "CPU":
+        raise
+    print("COZY_NOOK_DEVICE: CPU (GPU retry)", flush=True)
+    scene.cycles.device = "CPU"
+    bpy.ops.render.render(write_still=True)

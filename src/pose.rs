@@ -72,12 +72,27 @@ impl Furniture {
         }
     }
 
+    pub fn local_heights(&self) -> (f32, f32) {
+        use crate::site::Kind;
+        match self.site() {
+            Some(Kind::Pool | Kind::Hollow) => (-1., 0.05),
+            Some(Kind::Balcony) => (-0.13, 1.),
+            _ if self.asset == crate::building::STAIRS
+                && !self.stairs.unwrap_or_default().rails.sides().is_empty() =>
+            {
+                (0., 1. + 0.94 / self.height as f32)
+            }
+            _ => (0., 1.),
+        }
+    }
+
     pub fn corners(&self) -> [Vec3; 8] {
         let matrix = self.transform();
+        let (bottom, top) = self.local_heights();
         std::array::from_fn(|i| {
             matrix.transform_point(Vec3::new(
                 if i & 1 == 0 { -0.5 } else { 0.5 },
-                if i & 2 == 0 { 0. } else { 1. },
+                if i & 2 == 0 { bottom } else { top },
                 if i & 4 == 0 { -0.5 } else { 0.5 },
             ))
         })

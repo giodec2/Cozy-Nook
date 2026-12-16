@@ -20,6 +20,7 @@ const CATALOG_FILE: &str = "PluginFurnitureCatalog.properties";
 #[derive(Resource)]
 pub struct Catalog {
     pub items: Vec<CatalogItem>,
+    by_id: HashMap<String, usize>,
     pub generation: u64,
 }
 
@@ -203,10 +204,31 @@ impl Default for Catalog {
             crate::packages::apply_catalogue_labels(item);
         }
         items.extend(legacy);
-        Self {
-            items,
-            generation: 0,
+        for (id, name, size) in [
+            (
+                crate::building::STAIRS,
+                "Straight stairs",
+                [1.05, 3.8, 2.85],
+            ),
+            (crate::building::VOID, "Floor opening", [1.1, 2.4, 0.015]),
+        ] {
+            items.push(CatalogItem {
+                id: id.into(),
+                name: name.into(),
+                room: "Structure".into(),
+                category: "Stairs & openings".into(),
+                width: size[0],
+                depth: size[1],
+                height: size[2],
+                color: [165, 119, 78],
+                creator: "Cozy Nook".into(),
+                license: "AGPL-3.0-or-later".into(),
+                preview: None,
+                model: vec![],
+                light_sources: vec![],
+            });
         }
+        Self::from_items(items)
     }
 }
 
@@ -229,6 +251,13 @@ pub(crate) fn bundled_scopia_ids() -> HashSet<String> {
             .collect()
     });
     IDS.clone()
+}
+
+pub fn canonical_id(id: &str) -> std::borrow::Cow<'_, str> {
+    id.strip_prefix("sh3f:")
+        .and_then(|s| s.strip_prefix(crate::packages::SCOPIA_HASH))
+        .and_then(|s| s.strip_prefix(':'))
+        .map_or_else(|| id.into(), |n| format!("scopia:{n}").into())
 }
 
 impl Catalog {
@@ -257,41 +286,67 @@ impl Catalog {
             }
             piece.color = model.color;
         }
+        let floor = plan.floor;
         for room in plan.faces() {
             let anchor = room.interior();
             plan.room_styles.push(crate::model::RoomStyle {
+                finishes: Default::default(),
                 anchor,
                 name: if anchor.x < 1. {
                     "Living room".into()
                 } else {
                     "Bedroom".into()
                 },
-                floor: plan.floor,
+                floor,
                 ceiling: crate::model::default_ceiling_color(),
             });
         }
         plan
     }
 
+    pub fn from_items(items: Vec<CatalogItem>) -> Self {
+        let by_id = items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (item.id.clone(), index))
+            .collect();
+        Self {
+            items,
+            by_id,
+            generation: 0,
+        }
+    }
+
     pub fn get(&self, id: &str) -> Option<&CatalogItem> {
-        let alias = id
-            .strip_prefix("sh3f:")
-            .and_then(|s| s.strip_prefix(crate::packages::SCOPIA_HASH))
-            .and_then(|s| s.strip_prefix(':'))
-            .map(|n| format!("scopia:{n}"));
-        let id = alias.as_deref().unwrap_or(id);
-        self.items.iter().find(|item| item.id == id)
+        let index = self.by_id.get(canonical_id(id).as_ref())?;
+        self.items.get(*index)
+    }
+
+    pub fn set_geometry(&mut self, id: &str, geometry: Vec<ModelPart>) -> bool {
+        let Some(&index) = self.by_id.get(canonical_id(id).as_ref()) else {
+            return false;
+        };
+        let loading = !geometry.is_empty();
+        self.items[index].model = geometry;
+        if loading {
+            self.generation += 1;
+        }
+        true
     }
 
     pub fn install(&mut self, library: ImportedLibrary) -> usize {
-        let existing: HashSet<_> = self.items.iter().map(|item| item.id.as_str()).collect();
-        let new: Vec<_> = library
-            .items
-            .into_iter()
-            .filter(|item| !existing.contains(item.id.as_str()))
-            .collect();
-        let count = new.len();
-        self.items.extend(new);
+        let before = self.items.len();
+        for item in library.items {
+            if let Some(&i) = self.by_id.get(&item.id) {
+                if self.items[i].model.is_empty() && !item.model.is_empty() {
+                    self.set_geometry(&item.id, item.model);
+                }
+            } else {
+                self.by_id.insert(item.id.clone(), self.items.len());
+                self.items.push(item);
+            }
+        }
+        let count = self.items.len() - before;
         if count > 0 {
             self.generation += 1;
         }
@@ -407,14 +462,30 @@ fn read_archive(source: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-struct ArchiveAssets<R> {
+pub(crate) struct ArchiveAssets<R> {
     zip: RefCell<ZipArchive<R>>,
     remaining: Cell<u64>,
     textures: RefCell<HashMap<String, Option<Arc<[u8]>>>>,
 }
 
 impl<R: Read + Seek> ArchiveAssets<R> {
-    fn read(&self, path: &str, limit: u64) -> Result<Vec<u8>, String> {
+    pub fn new(source: R) -> Result<Self, String> {
+        let zip = ZipArchive::new(source).map_err(|_| {
+            "This file is not a readable Sweet Home 3D furniture library.".to_owned()
+        })?;
+        if zip.len() > 25_000 {
+            return Err("The library contains too many files.".into());
+        }
+        Ok(Self {
+            zip: RefCell::new(zip),
+            remaining: Cell::new(EXPANDED_LIMIT),
+            textures: RefCell::default(),
+        })
+    }
+    pub fn contains(&self, name: &str) -> bool {
+        self.zip.borrow().index_for_name(name).is_some()
+    }
+    pub fn read(&self, path: &str, limit: u64) -> Result<Vec<u8>, String> {
         let mut zip = self.zip.borrow_mut();
         let file = zip.by_name(path).map_err(|_| format!("Missing {path}."))?;
         let allowed = limit.min(self.remaining.get());
@@ -459,6 +530,14 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<ImportedLibrary, String> {
     decode_source(Cursor::new(bytes), id, None)
 }
 
+/// Use the same decoder and vertex budget as the receiving machine. A valid
+/// library may still skip a particular model referenced in the project.
+pub(crate) fn library_model_ids(path: &Path, hash: &str) -> Result<HashSet<String>, String> {
+    let source = File::open(path).map_err(|e| e.to_string())?;
+    let library = decode_source(BufReader::new(source), hash.into(), None)?;
+    Ok(library.items.into_iter().map(|item| item.id).collect())
+}
+
 pub(crate) fn scopia_items(path: &Path, indexes: &[u32]) -> Result<ImportedLibrary, String> {
     let source = File::open(path).map_err(|e| format!("Could not open Scopia: {e}"))?;
     decode_source(BufReader::new(source), "scopia".into(), Some(indexes))
@@ -469,17 +548,7 @@ fn decode_source(
     id: String,
     selected: Option<&[u32]>,
 ) -> Result<ImportedLibrary, String> {
-    let zip = ZipArchive::new(source)
-        .map_err(|_| "This file is not a readable Sweet Home 3D furniture library.".to_owned())?;
-    if zip.len() > 25_000 {
-        return Err("The library contains too many files.".into());
-    }
-    let archive = ArchiveAssets {
-        zip: RefCell::new(zip),
-        remaining: Cell::new(EXPANDED_LIMIT),
-        textures: RefCell::default(),
-    };
-
+    let archive = ArchiveAssets::new(source)?;
     let properties = archive.read(CATALOG_FILE, 8 * 1024 * 1024).map_err(|_| {
         "Missing furniture catalog. If you downloaded a ZIP, extract the .sh3f file first."
             .to_owned()
@@ -661,7 +730,7 @@ fn read_item(
     })
 }
 
-fn archive_path(base_file: &str, path: &str) -> Option<String> {
+pub(crate) fn archive_path(base_file: &str, path: &str) -> Option<String> {
     let path = path.replace('\\', "/");
     if path.contains(':') || path.contains('\0') {
         return None;
@@ -1083,7 +1152,7 @@ mod bundled_assets {
                 .count(),
             30
         );
-        for f in catalog.example().furniture {
+        for f in &catalog.example().furniture {
             let item = catalog.get(&f.asset).unwrap();
             assert!(item.id.starts_with("scopia:"));
             assert!(!item.creator.is_empty() && !item.license.is_empty());

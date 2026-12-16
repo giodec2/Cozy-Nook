@@ -520,10 +520,12 @@ pub fn bounds(p: &Painter, view: &SceneViewport, rect: Rect, f: &Furniture) {
 }
 
 fn structure_roller(ui: &Ui, r: &Response, view: &SceneViewport, e: &mut Editor) -> bool {
-    if !view.show_walls {
-        return false;
-    }
     let centre = match e.selected.as_slice() {
+        [Selection::Room(i)] => e.rooms.get(*i).map(|room| {
+            let p = room.interior();
+            Vec3::new(p.x as f32, 0.12, p.y as f32)
+        }),
+        _ if !view.show_walls => return false,
         [Selection::Wall(id)] => e.project.walls.iter().find(|w| w.id == *id).map(|w| {
             let p = w.a.midpoint(w.b);
             Vec3::new(p.x as f32, w.height as f32 * 0.62, p.y as f32)
@@ -532,7 +534,9 @@ fn structure_roller(ui: &Ui, r: &Response, view: &SceneViewport, e: &mut Editor)
             .project
             .openings
             .iter()
-            .find(|o| o.id == *id && o.kind == crate::model::OpeningKind::Door)
+            .find(|o| {
+                o.id == *id && (o.kind == crate::model::OpeningKind::Door || o.model.is_some())
+            })
             .and_then(|o| {
                 let w = e.project.walls.iter().find(|w| w.id == o.wall)?;
                 let p = w.point_at(o.offset);
@@ -586,6 +590,9 @@ pub fn interact(
     let Some(f) = e.project.furniture.iter().find(|f| f.id == id) else {
         return false;
     };
+    if f.structural() || f.site().is_some() {
+        return false;
+    }
     let mode = e
         .gizmo_mode
         .filter(|(target, _)| *target == id)
@@ -710,18 +717,14 @@ mod tests {
             f.position = Point::default();
             f.elevation = 1.;
             let id = f.id;
-            let mut editor = Editor::new(Project {
-                furniture: vec![f],
-                ..Default::default()
-            });
+            let mut plan = Project::default();
+            plan.furniture.push(f);
+            let mut editor = Editor::new(plan);
             editor.select(Some(Selection::Furniture(id)));
             let mut view = SceneViewport::default();
             view.resize(800, 600);
             let mut canvas = Self {
-                catalog: crate::catalog::Catalog {
-                    items: vec![],
-                    generation: 0,
-                },
+                catalog: crate::catalog::Catalog::from_items(vec![]),
                 ctx: egui::Context::default(),
                 editor,
                 view,

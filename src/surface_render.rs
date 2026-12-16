@@ -55,12 +55,18 @@ impl FinishMaps {
             return;
         }
         let active: std::collections::HashSet<_> = project
-            .walls
-            .iter()
-            .map(|w| &w.finishes)
-            .chain(project.openings.iter().map(|o| &o.finishes))
-            .chain(project.furniture.iter().map(|f| &f.finishes))
+            .levels()
+            .flat_map(|project| {
+                project
+                    .walls
+                    .iter()
+                    .map(|w| &w.finishes)
+                    .chain(project.openings.iter().map(|o| &o.finishes))
+                    .chain(project.furniture.iter().map(|f| &f.finishes))
+                    .chain(project.room_styles.iter().map(|r| &r.finishes))
+            })
             .flat_map(|m| m.values().map(|f| f.texture.as_str()))
+            .chain(project.roof.iter().map(|r| r.finish.texture.as_str()))
             .collect();
         self.0.retain(|(id, _), _| active.contains(id.as_str()));
     }

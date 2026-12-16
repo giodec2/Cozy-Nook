@@ -4,12 +4,13 @@ use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::ops::{Add, Div, Mul, Sub};
 use std::path::Path;
+use std::sync::Arc;
 
 const DEFAULT_THICKNESS: f64 = 0.16;
 const DEFAULT_HEIGHT: f64 = 2.7;
 const WALL_COLOR: [u8; 3] = [231, 221, 204];
 const EPSILON: f64 = 1e-6;
-const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Point {
@@ -110,7 +111,7 @@ impl Wall {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum OpeningKind {
     Door,
     Window,
@@ -118,6 +119,8 @@ pub enum OpeningKind {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Opening {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub finishes: crate::finishes::Finishes,
     pub id: u64,
@@ -154,6 +157,8 @@ impl Opening {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Furniture {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stairs: Option<crate::building::StairSettings>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub finishes: crate::finishes::Finishes,
     pub id: u64,
@@ -179,6 +184,8 @@ pub fn default_ceiling_color() -> [u8; 3] {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RoomStyle {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub finishes: crate::finishes::Finishes,
     pub anchor: Point,
     pub name: String,
     pub floor: [u8; 3],
@@ -190,6 +197,16 @@ pub struct RoomStyle {
 pub struct RoomFace {
     pub polygon: Vec<Point>,
     pub perimeter: Vec<Point>,
+}
+
+pub(crate) fn polygon_area(points: &[Point]) -> f64 {
+    points
+        .iter()
+        .zip(points.iter().cycle().skip(1))
+        .map(|(a, b)| a.cross(*b))
+        .sum::<f64>()
+        .abs()
+        * 0.5
 }
 
 impl RoomFace {
@@ -216,13 +233,7 @@ impl RoomFace {
         ((size.x * size.y - self.area()).abs() < 1e-5).then_some(size)
     }
     pub fn area(&self) -> f64 {
-        self.polygon
-            .iter()
-            .zip(self.polygon.iter().cycle().skip(1))
-            .map(|(a, b)| a.cross(*b))
-            .sum::<f64>()
-            .abs()
-            / 2.0
+        polygon_area(&self.polygon)
     }
 
     pub fn interior(&self) -> Point {
@@ -246,19 +257,66 @@ impl RoomFace {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Project {
-    pub name: String,
+pub struct Storey {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub level_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_wall_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blueprint: Option<crate::blueprint::Blueprint>,
     #[serde(default)]
     pub room_styles: Vec<RoomStyle>,
     pub walls: Vec<Wall>,
     pub openings: Vec<Opening>,
     pub furniture: Vec<Furniture>,
     pub floor: [u8; 3],
+}
+
+#[derive(Clone, Copy, PartialEq, serde::Deserialize, schemars::JsonSchema)]
+pub enum NewLevel {
+    Empty,
+    Shell,
+    Duplicate,
+}
+
+impl Default for Storey {
+    fn default() -> Self {
+        Self {
+            level_name: String::new(),
+            new_wall_height: None,
+            blueprint: None,
+            room_styles: Vec::new(),
+            walls: Vec::new(),
+            openings: Vec::new(),
+            furniture: Vec::new(),
+            floor: [222, 191, 155],
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub name: String,
     #[serde(
-        default,
-        skip_serializing_if = "crate::lighting::Environment::is_default"
+        default = "crate::lighting::Environment::file_default",
+        skip_serializing_if = "crate::lighting::Environment::is_file_default"
     )]
     pub environment: crate::lighting::Environment,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roof: Option<crate::roof::Roof>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<crate::scene::Viewpoint>,
+    // Preserve the single-floor file layout and share untouched floors across undo states.
+    #[serde(flatten)]
+    ground: Arc<Storey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    upper: Vec<Arc<Storey>>,
+    #[serde(default, skip_serializing_if = "is_ground")]
+    pub active: usize,
+}
+
+fn is_ground(index: &usize) -> bool {
+    *index == 0
 }
 
 #[derive(Serialize, Deserialize)]
@@ -271,17 +329,129 @@ impl Default for Project {
     fn default() -> Self {
         Self {
             name: "Untitled plan".into(),
-            room_styles: Vec::new(),
-            walls: Vec::new(),
-            openings: Vec::new(),
-            furniture: Vec::new(),
-            floor: [222, 191, 155],
             environment: Default::default(),
+            roof: None,
+            views: vec![],
+            ground: Default::default(),
+            upper: Vec::new(),
+            active: 0,
+        }
+    }
+}
+
+// Existing drawing and editing operations always work in the active storey's frame.
+impl std::ops::Deref for Project {
+    type Target = Storey;
+    fn deref(&self) -> &Self::Target {
+        self.level(self.active)
+    }
+}
+
+impl std::ops::DerefMut for Project {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        if self.active == 0 {
+            Arc::make_mut(&mut self.ground)
+        } else {
+            Arc::make_mut(&mut self.upper[self.active - 1])
         }
     }
 }
 
 impl Project {
+    pub fn levels(&self) -> impl Iterator<Item = &Storey> + Clone {
+        std::iter::once(self.ground.as_ref()).chain(self.upper.iter().map(AsRef::as_ref))
+    }
+
+    pub fn level(&self, index: usize) -> &Storey {
+        if index == 0 {
+            &self.ground
+        } else {
+            &self.upper[index - 1]
+        }
+    }
+
+    pub fn level_count(&self) -> usize {
+        self.upper.len() + 1
+    }
+
+    pub fn level_label(&self, index: usize) -> String {
+        let name = &self.level(index).level_name;
+        if !name.is_empty() {
+            name.clone()
+        } else if index == 0 {
+            "Ground floor".into()
+        } else {
+            format!("Floor {}", index)
+        }
+    }
+
+    pub fn elevation(&self, index: usize) -> f64 {
+        self.levels()
+            .take(index)
+            .fold(0., |total, level| total + level.rise())
+    }
+
+    pub fn add_level(&mut self, kind: NewLevel) -> Result<(), String> {
+        if self.level_count() >= 32 {
+            return Err("This plan already contains 32 floors.".into());
+        }
+        let mut next = if kind == NewLevel::Empty {
+            Storey::default()
+        } else {
+            self.level(self.active).clone()
+        };
+        next.level_name.clear();
+        next.blueprint = None;
+        if kind == NewLevel::Shell {
+            next.furniture.clear();
+        }
+        next.furniture
+            .retain(|f| f.asset != "stairs" && f.site().is_none_or(|k| !k.on_ground()));
+        self.upper.push(Arc::new(next));
+        self.active = self.upper.len();
+        Ok(())
+    }
+
+    pub fn remove_level(&mut self) -> Result<(), String> {
+        if self.active == 0 {
+            return Err("The ground floor must stay.".into());
+        }
+        self.upper.remove(self.active - 1);
+        self.views.retain(|v| v.floor != self.active);
+        for view in &mut self.views {
+            if view.floor > self.active {
+                view.floor -= 1;
+            }
+        }
+        self.active -= 1;
+        if self.active == self.upper.len() {
+            self.furniture.retain(|f| f.asset != "stairs");
+        }
+        Ok(())
+    }
+
+    pub fn asset_refs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.levels().flat_map(|level| {
+            level
+                .furniture
+                .iter()
+                .map(|item| (item.asset.as_str(), item.name.as_str()))
+                .chain(level.openings.iter().filter_map(|o| {
+                    Some((
+                        o.model.as_deref()?,
+                        match o.kind {
+                            OpeningKind::Window => "Window",
+                            OpeningKind::Door => "Door",
+                        },
+                    ))
+                }))
+        })
+    }
+
+    pub fn asset_ids(&self) -> impl Iterator<Item = &str> {
+        self.asset_refs().map(|(id, _)| id)
+    }
+
     pub fn demo() -> Self {
         let mut project = Self {
             name: "The Elm Apartment".into(),
@@ -297,9 +467,11 @@ impl Project {
             (3, 5.94, 0.95, 2.10, 0.0, OpeningKind::Door),
             (divider, 4.12, 0.88, 2.10, 0.0, OpeningKind::Door),
         ] {
+            let id = project.next_id();
             project.openings.push(Opening {
+                model: None,
                 finishes: Default::default(),
-                id: project.next_id(),
+                id,
                 wall,
                 offset,
                 width,
@@ -378,9 +550,11 @@ impl Project {
             ),
         ];
         for (asset, name, (x, y), (width, depth, height), rotation, color) in furnishings {
+            let id = project.next_id();
             project.furniture.push(Furniture {
+                stairs: None,
                 finishes: Default::default(),
-                id: project.next_id(),
+                id,
                 asset: asset.into(),
                 name: name.into(),
                 position: Point::new(x, y),
@@ -395,6 +569,20 @@ impl Project {
             });
         }
         project
+    }
+}
+
+impl Storey {
+    pub fn wall_height(&self) -> f64 {
+        self.walls
+            .iter()
+            .map(|w| w.height)
+            .max_by(f64::total_cmp)
+            .unwrap_or(self.new_wall_height.unwrap_or(DEFAULT_HEIGHT))
+    }
+
+    pub fn rise(&self) -> f64 {
+        self.wall_height() + 0.15
     }
 
     fn ids(&self) -> impl Iterator<Item = u64> + '_ {
@@ -421,6 +609,7 @@ impl Project {
 
     fn extend_walls(&mut self, segments: Vec<(Point, Point)>) {
         let first = self.next_id();
+        let height = self.wall_height();
         self.walls
             .extend(segments.into_iter().enumerate().map(|(i, (a, b))| Wall {
                 finishes: Default::default(),
@@ -428,7 +617,7 @@ impl Project {
                 a,
                 b,
                 thickness: DEFAULT_THICKNESS,
-                height: DEFAULT_HEIGHT,
+                height,
                 color: WALL_COLOR,
             }));
     }
@@ -471,43 +660,73 @@ impl Project {
     }
 
     pub fn add_room(&mut self, a: Point, b: Point) -> bool {
+        self.room_outline(a, b, None)
+            .is_some_and(|(corners, _)| self.add_outline(corners))
+    }
+
+    /// The preview and committed walls share this calculation. Snapping both
+    /// sides to an existing span fixes the wall centres (and hence the clear width).
+    pub fn room_outline(
+        &self,
+        a: Point,
+        b: Point,
+        guide: Option<&Self>,
+    ) -> Option<([Point; 4], [Point; 2])> {
         let width = (a.x - b.x).abs();
         let depth = (a.y - b.y).abs();
         if width < 0.35 || depth < 0.35 {
-            return false;
+            return None;
         }
         // Clicking an existing wall uses that wall as the shared side. Keep the requested
         // inside dimension by including both sides' half-thicknesses in the opposite edge.
         let axis_span = |low: f64, high: f64, start: f64, end: f64, vertical: bool| {
             let coord = |p: Point| if vertical { (p.x, p.y) } else { (p.y, p.x) };
             let host = |value: f64| {
-                self.walls.iter().find(|w| {
+                let matches = |w: &&Wall| {
                     let (x, y) = coord(w.a);
                     let (u, v) = coord(w.b);
                     (x - u).abs() < EPSILON
                         && (x - value).abs() < EPSILON
                         && y.max(v) > start + EPSILON
                         && y.min(v) < end - EPSILON
-                })
+                };
+                self.walls
+                    .iter()
+                    .find(matches)
+                    .map(|w| w.thickness / 2.)
+                    .or_else(|| {
+                        guide?
+                            .walls
+                            .iter()
+                            .find(matches)
+                            .map(|_| DEFAULT_THICKNESS / 2.)
+                    })
             };
             let half = DEFAULT_THICKNESS / 2.;
             match (host(low), host(high)) {
-                (Some(_), Some(_)) => (low, high),
-                (Some(w), None) => (low, high + half + w.thickness / 2.),
-                (None, Some(w)) => (low - half - w.thickness / 2., high),
-                _ => (low - half, high + half),
+                (Some(a), Some(b)) => (low, high, low + a, high - b),
+                (Some(a), None) => (low, high + half + a, low + a, high + a),
+                (None, Some(b)) => (low - half - b, high, low - b, high - b),
+                _ => (low - half, high + half, low, high),
             }
         };
         let (x0, x1) = (a.x.min(b.x), a.x.max(b.x));
         let (y0, y1) = (a.y.min(b.y), a.y.max(b.y));
-        let (l, r) = axis_span(x0, x1, y0, y1, true);
-        let (t, b) = axis_span(y0, y1, x0, x1, false);
+        let (l, r, left, right) = axis_span(x0, x1, y0, y1, true);
+        let (t, b, top, bottom) = axis_span(y0, y1, x0, x1, false);
+        if right - left < 0.35 - EPSILON || bottom - top < 0.35 - EPSILON {
+            return None;
+        }
         let corners = [
             Point::new(l, t),
             Point::new(r, t),
             Point::new(r, b),
             Point::new(l, b),
         ];
+        Some((corners, [Point::new(left, top), Point::new(right, bottom)]))
+    }
+
+    pub fn add_outline(&mut self, corners: [Point; 4]) -> bool {
         let mut segments = Vec::new();
         for i in 0..4 {
             let Some(gaps) = self.uncovered_wall(corners[i], corners[(i + 1) % 4]) else {
@@ -540,6 +759,19 @@ impl Project {
 
     /// Offset the two rails of a wall end to their intersections with the adjoining wall.
     /// Both walls at an L joint meet on the same cut. A partition ends on its host's face.
+    pub fn wall_corners(&self, wall: &Wall) -> [Point; 4] {
+        let dir = (wall.b - wall.a) / wall.length();
+        let side = Point::new(-dir.y, dir.x) * (wall.thickness / 2.);
+        let start = self.join_cut(wall, true);
+        let end = self.join_cut(wall, false);
+        [
+            wall.a - side + dir * start[0],
+            wall.a + side + dir * start[1],
+            wall.b + side + dir * end[1],
+            wall.b - side + dir * end[0],
+        ]
+    }
+
     pub fn join_cut(&self, wall: &Wall, start: bool) -> [f64; 2] {
         let p = if start { wall.a } else { wall.b };
         let axis = (wall.b - wall.a) / wall.length();
@@ -597,9 +829,15 @@ impl Project {
         })
     }
 
-    pub fn validate(&self) -> Result<(), String> {
-        if self.name.trim().is_empty() || self.name.len() > 200 {
-            return Err("Enter a plan name between 1 and 200 bytes.".into());
+    fn validate(&self) -> Result<(), String> {
+        if self
+            .new_wall_height
+            .is_some_and(|h| !(0.1..=30.).contains(&h))
+        {
+            return Err("Invalid wall height".into());
+        }
+        if self.level_name.len() > 200 {
+            return Err("Use a shorter floor name.".into());
         }
         if self.walls.len() > 1024 || self.openings.len() > 4096 || self.furniture.len() > 10_000 {
             return Err("This plan exceeds the editor's object limits.".into());
@@ -617,7 +855,8 @@ impl Project {
             .iter()
             .map(|w| &w.finishes)
             .chain(self.openings.iter().map(|o| &o.finishes))
-            .chain(self.furniture.iter().map(|f| &f.finishes));
+            .chain(self.furniture.iter().map(|f| &f.finishes))
+            .chain(self.room_styles.iter().map(|r| &r.finishes));
         if finishes.into_iter().any(|m| {
             m.len() > 4096
                 || m.iter().any(|(key, f)| {
@@ -650,7 +889,11 @@ impl Project {
             let left = opening.offset - opening.width / 2.0;
             let right = opening.offset + opening.width / 2.0;
             let top = opening.sill + opening.height;
-            if !(0.0..=180.0).contains(&opening.angle)
+            if opening
+                .model
+                .as_ref()
+                .is_some_and(|id| !id.contains(':') || id.len() > 1024)
+                || !(0.0..=180.0).contains(&opening.angle)
                 || !opening.offset.is_finite()
                 || !(0.10..=30.0).contains(&opening.width)
                 || !(0.10..=30.0).contains(&opening.height)
@@ -671,10 +914,13 @@ impl Project {
                 return Err("Two openings overlap on the same wall.".into());
             }
         }
-        if !self.environment.valid() {
-            return Err("Invalid environment or lighting settings.".into());
-        }
         for item in &self.furniture {
+            if item.stairs.is_some_and(|s| {
+                item.asset != crate::building::STAIRS
+                    || s.steps.is_some_and(|n| !(2..=96).contains(&n))
+            }) {
+                return Err("Use 2 to 96 steps on a staircase.".into());
+            }
             if !(0.0..=100.0).contains(&item.elevation)
                 || item.asset.is_empty()
                 || item.asset.len() > 1024
@@ -694,9 +940,79 @@ impl Project {
         }
         Ok(())
     }
+}
+
+impl Project {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() || self.name.len() > 200 {
+            return Err("Enter a plan name between 1 and 200 bytes.".into());
+        }
+        let underlays = self.levels().filter_map(|s| s.blueprint.as_ref());
+        if underlays.clone().any(|b| !b.valid())
+            || underlays.map(|b| b.encoded_len()).sum::<usize>() > 12 * 1024 * 1024
+        {
+            return Err(
+                "Invalid blueprint or over 12 MiB of plan references. Use a smaller image.".into(),
+            );
+        }
+        if self.views.len() > 128 || self.views.iter().any(|v| !v.valid(self.level_count())) {
+            return Err("Invalid camera or too many saved views (maximum 128).".into());
+        }
+        if self.roof.as_ref().is_some_and(|r| !r.valid()) {
+            return Err("Invalid roof settings.".into());
+        }
+        if !self.environment.valid() {
+            return Err("Invalid environment or lighting settings.".into());
+        }
+        if self.level_count() > 32 || self.active >= self.level_count() {
+            return Err("Invalid floor number.".into());
+        }
+        for (index, storey) in self.levels().enumerate() {
+            storey.validate()?;
+            for item in &storey.furniture {
+                if let Some(kind) = item.site() {
+                    if index > 0 && kind.on_ground() {
+                        return Err("Outdoor features belong on the ground floor.".into());
+                    }
+                    if item.height < 0.01
+                        || item.width < 0.1
+                        || item.depth < 0.05
+                        || item.elevation != 0.
+                        || item.tilted()
+                        || item.pose.mirror_y
+                    {
+                        return Err("Keep outdoor features level and on the ground.".into());
+                    }
+                }
+            }
+            for item in storey.furniture.iter().filter(|f| f.structural()) {
+                if item.asset == crate::building::STAIRS && index + 1 >= self.level_count() {
+                    return Err("Add an upper floor before placing stairs.".into());
+                }
+                if item.asset == crate::building::VOID && index == 0 {
+                    return Err("A floor opening needs a floor below.".into());
+                }
+                if item.elevation != 0. || item.tilted() || item.pose.mirror_y {
+                    return Err("Stairs and openings must stay level with the floor.".into());
+                }
+            }
+        }
+        Ok(())
+    }
 
     fn format_version(&self) -> u32 {
-        if !self.environment.is_default()
+        if self.room_styles.iter().any(|r| !r.finishes.is_empty())
+            || self.furniture.iter().any(|f| f.site().is_some())
+            || self.blueprint.is_some()
+            || !self.views.is_empty()
+            || self.new_wall_height.is_some()
+            || self.roof.is_some()
+            || !self.upper.is_empty()
+            || !self.level_name.is_empty()
+            || self.openings.iter().any(|o| o.model.is_some())
+        {
+            6
+        } else if !self.environment.is_file_default()
             || self.furniture.iter().any(|f| f.light.is_some())
             || self
                 .room_styles
@@ -735,13 +1051,21 @@ impl Project {
         }
         let saved: ProjectFile<Self> = serde_json::from_slice(bytes)
             .map_err(|error| format!("Could not read plan: {error}"))?;
-        if !(1..=5).contains(&saved.version) {
+        if !(1..=6).contains(&saved.version) {
             return Err(format!(
                 "Plan format version {} is unsupported.",
                 saved.version
             ));
         }
         saved.project.validate()?;
+        if saved
+            .project
+            .levels()
+            .filter_map(|s| s.blueprint.as_ref())
+            .any(|b| b.pixels().is_none())
+        {
+            return Err("A reference image in this plan could not be decoded.".into());
+        }
         Ok(saved.project)
     }
 
@@ -794,7 +1118,9 @@ impl Project {
             .map_err(|error| format!("Could not read plan: {error}"))?;
         Self::from_json_bytes(&bytes)
     }
+}
 
+impl Storey {
     pub fn style(&self, room: &RoomFace) -> Option<&RoomStyle> {
         self.room_styles
             .iter()

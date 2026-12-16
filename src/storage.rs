@@ -1,7 +1,7 @@
 //! Local project library storage, automatic renders directory, and plan thumbnail generation.
 use std::{
     fs,
-    io::{Cursor, Write},
+    io::{Cursor, Read, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -39,6 +39,10 @@ pub fn projects_dir() -> Result<PathBuf, String> {
     Ok(app_data_dir()?.join("projects"))
 }
 
+pub fn recovery_dir() -> Result<PathBuf, String> {
+    Ok(app_data_dir()?.join("recovery"))
+}
+
 pub fn renders_dir() -> Result<PathBuf, String> {
     Ok(app_data_dir()?.join("renders"))
 }
@@ -67,17 +71,20 @@ pub fn valid_project_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-fn new_project_id(name: &str) -> String {
+pub(crate) fn new_project_id(name: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let ms = now_millis();
     let mut hasher = Sha256::new();
     hasher.update(ms.to_le_bytes());
+    hasher.update(NEXT.fetch_add(1, Ordering::Relaxed).to_le_bytes());
     hasher.update(name.as_bytes());
     hasher.update(std::process::id().to_le_bytes());
     let digest = format!("{:x}", hasher.finalize());
     format!("p-{ms:x}-{}", &digest[..8])
 }
 
-fn atomic_write(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic_write(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| format!("Could not create folder: {e}"))?;
     let mut staged =
         tempfile::NamedTempFile::new_in(dir).map_err(|e| format!("Could not stage file: {e}"))?;
@@ -91,7 +98,16 @@ fn atomic_write(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn file_mtime(path: &Path) -> u64 {
+// Preview captures can replace the fallback floor drawing within one second.
+fn preview_time(path: &Path) -> u64 {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |t| t.as_nanos() as u64)
+}
+
+pub fn file_mtime(path: &Path) -> u64 {
     fs::metadata(path)
         .ok()
         .and_then(|m| m.modified().ok())
@@ -100,16 +116,81 @@ fn file_mtime(path: &Path) -> u64 {
 }
 
 fn compute_meta(id: String, project: &Project, updated_unix: u64) -> ProjectMeta {
-    let faces = project.faces();
-    let area_m2 = faces.iter().map(|r| r.area()).sum();
+    let mut rooms = 0;
+    let mut area_m2 = 0.;
+    for (index, level) in project.levels().enumerate() {
+        let faces = level.faces();
+        rooms += faces.len();
+        area_m2 += project.floor_areas(index, &faces).iter().sum::<f64>();
+    }
     ProjectMeta {
         id,
         name: project.name.clone(),
         updated_unix,
-        rooms: faces.len(),
+        rooms,
         area_m2,
-        furniture: project.furniture.len(),
+        furniture: project.levels().map(|level| level.furniture.len()).sum(),
     }
+}
+
+pub fn version_paths(project_dir: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = fs::read_dir(project_dir.join("versions"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension().is_some_and(|s| s == "nook")
+                && p.file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.len() == 20 && s.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .collect();
+    paths.sort_unstable_by(|a, b| b.cmp(a));
+    paths
+}
+
+fn read_previous(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut previous = Vec::new();
+    fs::File::open(path)?
+        .take(crate::model::MAX_FILE_BYTES + 1)
+        .read_to_end(&mut previous)?;
+    if previous.len() as u64 > crate::model::MAX_FILE_BYTES {
+        return Err(std::io::Error::other(
+            "Existing file exceeds 16 MiB. Export your edits to a new file.",
+        ));
+    }
+    Ok(previous)
+}
+
+fn save_with_history(dir: &Path, project: &Project) -> Result<(), String> {
+    let path = dir.join("project.nook");
+    let bytes = project.to_json_bytes()?;
+    match read_previous(&path) {
+        Ok(previous) if previous == bytes => return Ok(()),
+        Ok(previous) => {
+            let versions = dir.join("versions");
+            let last = version_paths(dir)
+                .first()
+                .and_then(|p| p.file_stem()?.to_str()?.parse::<u128>().ok())
+                .unwrap_or_default();
+            let stamp = now_millis().max(last + 1);
+            atomic_write(
+                &versions,
+                &versions.join(format!("{stamp:020}.nook")),
+                &previous,
+            )?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Cannot back up the previous plan. {e}")),
+    }
+    atomic_write(dir, &path, &bytes)?;
+    for old in version_paths(dir).into_iter().skip(8) {
+        if let Err(e) = fs::remove_file(old) {
+            bevy::log::warn!("Could not retire an old revision. {e}");
+        }
+    }
+    Ok(())
 }
 
 pub fn save_local_project_in(
@@ -125,8 +206,7 @@ pub fn save_local_project_in(
     };
     let dir = root.join(&id);
     fs::create_dir_all(&dir).map_err(|e| format!("Could not create project folder: {e}"))?;
-    let project_path = dir.join("project.nook");
-    project.save(&project_path)?;
+    save_with_history(&dir, project)?;
     let meta = compute_meta(id.clone(), project, now_unix());
     let meta_bytes =
         serde_json::to_vec_pretty(&meta).map_err(|e| format!("Could not encode metadata: {e}"))?;
@@ -138,7 +218,7 @@ pub fn save_local_project_in(
         let thumb = render_plan_thumbnail(project);
         let _ = atomic_write(&dir, &preview_path, &thumb);
     }
-    let preview_mtime = file_mtime(&preview_path);
+    let preview_mtime = preview_time(&preview_path);
     Ok(ProjectSummary {
         meta,
         preview_path,
@@ -146,11 +226,7 @@ pub fn save_local_project_in(
     })
 }
 
-pub fn save_preview_bytes_in(
-    root: &Path,
-    id: &str,
-    png_bytes: &[u8],
-) -> Result<PathBuf, String> {
+pub fn save_preview_bytes_in(root: &Path, id: &str, png_bytes: &[u8]) -> Result<PathBuf, String> {
     if !valid_project_id(id) {
         return Err("Invalid project identifier.".into());
     }
@@ -190,13 +266,17 @@ pub fn list_projects_in(root: &Path) -> Vec<ProjectSummary> {
             .filter(|m| m.id == id)
             .or_else(|| {
                 let project = Project::load(&project_path).ok()?;
-                Some(compute_meta(id.clone(), &project, file_mtime(&project_path)))
+                Some(compute_meta(
+                    id.clone(),
+                    &project,
+                    file_mtime(&project_path),
+                ))
             });
         let Some(meta) = meta else {
             continue;
         };
         let preview_path = dir.join("preview.png");
-        let preview_mtime = file_mtime(&preview_path);
+        let preview_mtime = preview_time(&preview_path);
         list.push(ProjectSummary {
             meta,
             preview_path,
@@ -232,10 +312,36 @@ pub fn delete_local_project_in(root: &Path, id: &str) -> Result<(), String> {
 
 pub fn duplicate_local_project_in(root: &Path, id: &str) -> Result<ProjectSummary, String> {
     let mut project = load_local_project_in(root, id)?;
-    let copy_name = format!("{} (copy)", project.name.trim());
-    project.name = copy_name.chars().take(120).collect();
+    project.name = name_for_copy(&project.name, "copy");
     let preview = fs::read(root.join(id).join("preview.png")).ok();
     save_local_project_in(root, None, &project, preview.as_deref())
+}
+
+pub fn name_for_copy(name: &str, label: &str) -> String {
+    let suffix = format!(" ({label})");
+    let mut name = name.trim().to_owned();
+    while name.len() + suffix.len() > 200 && name.pop().is_some() {}
+    name + &suffix
+}
+
+/// Preserve the destination chosen in the file dialog. Never silently replace a
+/// different file if the platform did not append the requested extension.
+pub fn export_path(mut path: PathBuf, extension: &str) -> Result<PathBuf, String> {
+    match path.extension() {
+        Some(ext) if ext.eq_ignore_ascii_case(extension) => Ok(path),
+        Some(_) => Err(format!("Choose a filename ending in .{extension}.")),
+        None => {
+            path.set_extension(extension);
+            if path.exists() {
+                Err(format!(
+                    "{} already exists. Select that file explicitly to replace it.",
+                    path.display()
+                ))
+            } else {
+                Ok(path)
+            }
+        }
+    }
 }
 
 pub fn sanitize_filename(name: &str, fallback: &str) -> String {
@@ -281,8 +387,7 @@ fn unix_to_ymd_hms(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
 }
 
 pub fn next_render_path_in(renders_dir: &Path, project_name: &str) -> Result<PathBuf, String> {
-    fs::create_dir_all(renders_dir)
-        .map_err(|e| format!("Could not create renders folder: {e}"))?;
+    fs::create_dir_all(renders_dir).map_err(|e| format!("Could not create renders folder: {e}"))?;
     let stem = sanitize_filename(project_name, "Cozy Nook");
     let (y, mo, d, h, mi, s) = unix_to_ymd_hms(now_unix());
     let base = format!("{stem}_{y:04}-{mo:02}-{d:02}_{h:02}-{mi:02}-{s:02}");
@@ -328,7 +433,10 @@ pub fn format_relative_time(updated_unix: u64) -> String {
         let months = [
             "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
         ];
-        let mon = months.get((m.saturating_sub(1)) as usize).copied().unwrap_or("");
+        let mon = months
+            .get((m.saturating_sub(1)) as usize)
+            .copied()
+            .unwrap_or("");
         format!("{mon} {d}, {y}")
     }
 }
@@ -420,7 +528,12 @@ pub fn render_plan_thumbnail(project: &Project) -> Vec<u8> {
         }
         // Blend slightly toward warm sand so dark-mesh imports read cleanly on plan cards
         let lift = |c: u8| ((u16::from(c) * 3 + 215) / 4) as u8;
-        let fill = Rgba([lift(item.color[0]), lift(item.color[1]), lift(item.color[2]), 255]);
+        let fill = Rgba([
+            lift(item.color[0]),
+            lift(item.color[1]),
+            lift(item.color[2]),
+            255,
+        ]);
         fill_polygon(&mut img, &corners, fill);
         let border = Rgba([
             fill[0].saturating_sub(42),
@@ -570,8 +683,14 @@ pub fn crop_preview_png(image: &bevy::prelude::Image) -> Result<Vec<u8>, String>
         .clone()
         .try_into_dynamic()
         .map_err(|e| e.to_string())?;
-    let resized = dyn_img.resize_to_fill(640, 400, image::imageops::FilterType::Triangle);
-    Ok(encode_png(&resized.to_rgba8()))
+    let resized = dyn_img
+        .resize_to_fill(640, 400, image::imageops::FilterType::Triangle)
+        .into_rgba8();
+    let first = resized.get_pixel(0, 0);
+    if resized.pixels().all(|p| p == first) {
+        return Err("The viewport is empty. Keep the floor plan thumbnail.".into());
+    }
+    Ok(encode_png(&resized))
 }
 
 #[cfg(test)]
@@ -579,11 +698,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn simultaneous_copies_and_extension_changes_protect_existing_files() {
+        let home = tempfile::tempdir().unwrap();
+        let original = home.path().join("room.nook");
+        fs::write(&original, b"saved").unwrap();
+        assert!(export_path(home.path().join("room"), "nook").is_err());
+        assert!(export_path(original.clone(), "nookbundle").is_err());
+        assert_eq!(export_path(original.clone(), "nook").unwrap(), original);
+        assert!(export_path(home.path().join("next.NOOK"), "nook").is_ok());
+        let names: std::collections::HashSet<_> =
+            (0..100).map(|_| new_project_id("Room")).collect();
+        assert_eq!(names.len(), 100);
+        let name = name_for_copy(&"é".repeat(100), "recovered");
+        assert!(name.len() <= 200 && name.ends_with(" (recovered)"));
+    }
+
+    #[test]
+    fn overwriting_a_plan_keeps_eight_distinct_recent_versions() {
+        let root = tempfile::tempdir().unwrap();
+        let mut p = Project::demo();
+        let id = save_local_project_in(root.path(), None, &p, Some(b"preview"))
+            .unwrap()
+            .meta
+            .id;
+        for i in 1..=10 {
+            p.name = format!("Layout {i}");
+            save_local_project_in(root.path(), Some(&id), &p, Some(b"preview")).unwrap();
+        }
+        save_local_project_in(root.path(), Some(&id), &p, Some(b"preview")).unwrap();
+        let versions = super::version_paths(&root.path().join(id));
+        assert_eq!(versions.len(), 8);
+        for (i, path) in versions.iter().enumerate() {
+            assert_eq!(
+                Project::load(path).unwrap().name,
+                format!("Layout {}", 9 - i)
+            );
+        }
+    }
+
+    #[test]
     fn local_project_lifecycle_save_rename_duplicate_delete() {
         let dir = tempfile::tempdir().unwrap();
         let mut p = Project::demo();
         let saved = save_local_project_in(dir.path(), None, &p, None).unwrap();
-        assert!(dir.path().join(&saved.meta.id).join("project.nook").is_file());
+        assert!(
+            dir.path()
+                .join(&saved.meta.id)
+                .join("project.nook")
+                .is_file()
+        );
         assert!(saved.preview_path.is_file());
         assert_eq!(saved.meta.rooms, 2);
 
@@ -592,7 +755,10 @@ mod tests {
         let updated = save_local_project_in(dir.path(), Some(&saved.meta.id), &p, None).unwrap();
         assert_eq!(updated.meta.id, saved.meta.id);
         assert_eq!(list_projects_in(dir.path()).len(), 1);
-        assert_eq!(load_local_project_in(dir.path(), &saved.meta.id).unwrap(), p);
+        assert_eq!(
+            load_local_project_in(dir.path(), &saved.meta.id).unwrap(),
+            p
+        );
 
         // Duplicate creates a second independent entry
         let dup = duplicate_local_project_in(dir.path(), &saved.meta.id).unwrap();

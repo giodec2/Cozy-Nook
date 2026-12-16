@@ -12,11 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bevy::{
-    camera::visibility::RenderLayers,
-    mesh::VertexAttributeValues,
-    prelude::*,
-};
+use bevy::{camera::visibility::RenderLayers, mesh::VertexAttributeValues, prelude::*};
 use serde::Serialize;
 
 use crate::{
@@ -32,10 +28,87 @@ struct RenderReport {
     elapsed: Duration,
 }
 
+#[derive(Default, Clone)]
+pub struct Progress {
+    pub started: Option<Instant>,
+    pub device: String,
+    pub samples: Option<(u32, u32)>,
+    remaining: Option<Duration>,
+    reported_at: Option<Instant>,
+}
+
+impl Progress {
+    fn read_line(&mut self, line: &str) {
+        if let Some(device) = line.strip_prefix("COZY_NOOK_DEVICE:") {
+            self.device = device.trim().to_owned();
+        }
+        let Some((_, sample)) = line.rsplit_once("Sample ") else {
+            return;
+        };
+        let Some((a, b)) = sample.trim().split_once('/') else {
+            return;
+        };
+        let (Ok(n), Ok(total)) = (a.parse::<u32>(), b.parse::<u32>()) else {
+            return;
+        };
+        if total == 0 || n > total {
+            return;
+        }
+        self.samples = Some((n, total));
+        self.reported_at = Some(Instant::now());
+        self.remaining = line.split_once("Remaining:").and_then(|(_, part)| {
+            let time = part.split_whitespace().next()?;
+            let secs = time.split(':').try_fold(0_f64, |sum, field| {
+                Some(sum * 60. + field.parse::<f64>().ok()?)
+            })?;
+            Duration::try_from_secs_f64(secs).ok()
+        });
+    }
+
+    pub fn draw(&self, ui: &mut bevy_egui::egui::Ui) {
+        use bevy_egui::egui::ProgressBar;
+        let elapsed = self
+            .started
+            .map(|t| format_elapsed(t.elapsed()))
+            .unwrap_or_default();
+        if let Some((n, total)) = self.samples {
+            ui.add(
+                ProgressBar::new(n as f32 / total as f32)
+                    .desired_width(115.)
+                    .show_percentage(),
+            );
+            ui.label(if n == total {
+                "Finishing image".into()
+            } else {
+                format!("{n}/{total} samples")
+            });
+            if let Some(left) = self
+                .remaining
+                .zip(self.reported_at)
+                .map(|(d, at)| d.saturating_sub(at.elapsed()))
+                .filter(|d| d.as_secs() > 0)
+            {
+                ui.label(format!("~{} left", format_elapsed(left)));
+            }
+        } else {
+            ui.spinner();
+            ui.label(if self.device.is_empty() {
+                "Preparing scene…"
+            } else {
+                "Starting Cycles…"
+            });
+        }
+        ui.label(elapsed).on_hover_text(&self.device);
+    }
+}
+
 #[derive(Default, Resource)]
 pub struct PhotoJob {
+    pub progress: Arc<Mutex<Progress>>,
     pub request: Option<PathBuf>,
     pub last_render: Option<PathBuf>,
+    pub job_id: u64,
+    pub last_error: Option<String>,
     result: Option<Mutex<mpsc::Receiver<Result<RenderReport, String>>>>,
     cancel: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
@@ -48,10 +121,21 @@ impl PhotoJob {
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    pub fn queue(&mut self, path: PathBuf) {
+        self.job_id += 1;
+        self.last_error = None;
+        self.cancel.store(false, Ordering::Relaxed);
+        self.request = Some(path);
+    }
+
     pub fn start_auto_render(&mut self, project_name: &str) -> Result<PathBuf, String> {
         let dir = crate::storage::renders_dir()?;
         let path = crate::storage::next_render_path_in(&dir, project_name)?;
-        self.request = Some(path.clone());
+        self.queue(path.clone());
         Ok(path)
     }
 }
@@ -80,6 +164,7 @@ struct Material {
     metallic: f32,
     emissive: [f32; 3],
     glass: bool,
+    water: bool,
     lamp_shade: bool,
     ground: Option<&'static str>,
     texture: Option<usize>,
@@ -136,6 +221,7 @@ type Objects<'w, 's> = Query<
         &'static InheritedVisibility,
         Option<&'static RenderLayers>,
         Has<GlassPart>,
+        Has<crate::scene::WaterPart>,
         Has<GroundTag>,
         Has<LampShadePart>,
     ),
@@ -153,16 +239,34 @@ fn snapshot(
     let (camera, fov, resolution, samples) = view.photo_camera();
     let env = &editor.project.environment;
     let solar = SolarState::compute(env.time_of_day, env.sun_azimuth, env.ground);
-    let lights = lighting::resolve_lamps(&editor.project, catalog)
+    let lights = lighting::resolve_lamps(&editor.project, catalog, editor.visible_levels())
         .into_iter()
         .map(|l| LightExport {
-            position: l.world_position.to_array(),
+            position: l.position.to_array(),
             color: l.color,
             watts: l.watts,
             radius: l.radius,
         })
         .collect();
 
+    // The daylight sky is calibrated for exteriors. A closed room sees only
+    // part of it through the windows. Give indoor daylight shots a modest lift.
+    let camera_position = view.camera_position();
+    let indoors = !editor.whole_house
+        && env.ceilings
+        && view.show_walls
+        && view.is_eye_level(editor.project.wall_height() as f32)
+        && editor.rooms.iter().any(|room| {
+            room.contains(crate::model::Point::new(
+                f64::from(camera_position.x),
+                f64::from(camera_position.z),
+            ))
+        });
+    let indoor_compensation = if indoors {
+        (solar.elevation_deg / 15.).clamp(0., 1.) * 0.9
+    } else {
+        0.
+    };
     let mut scene = Snapshot {
         geometry: vec![],
         materials: vec![],
@@ -177,15 +281,24 @@ fn snapshot(
         sun_dir: solar.light_from_dir.to_array(),
         is_night: solar.is_night,
         ground: env.ground.cycles_name(),
-        exposure: solar.cycles_exposure,
+        exposure: solar.cycles_exposure + indoor_compensation + view.exposure,
         resolution,
         samples,
         images: vec![],
     };
     let (mut geometry_ids, mut material_ids, mut texture_ids) =
         (HashMap::new(), HashMap::new(), HashMap::new());
-    for (mesh, material, transform, visible, layers, is_glass, is_ground, is_lamp_shade) in
-        objects.iter()
+    for (
+        mesh,
+        material,
+        transform,
+        visible,
+        layers,
+        is_glass,
+        is_water,
+        is_ground,
+        is_lamp_shade,
+    ) in objects.iter()
     {
         if !visible.get() {
             continue;
@@ -220,7 +333,7 @@ fn snapshot(
             geometry_ids.insert(mesh.id(), i);
             i
         };
-        let mat_key = (material.id(), is_glass, is_ground, is_lamp_shade);
+        let mat_key = (material.id(), is_glass, is_water, is_ground, is_lamp_shade);
         let mat_id = if let Some(&idx) = material_ids.get(&mat_key) {
             idx
         } else {
@@ -241,6 +354,7 @@ fn snapshot(
                 metallic: m.metallic,
                 emissive: [m.emissive.red, m.emissive.green, m.emissive.blue],
                 glass: is_glass,
+                water: is_water,
                 lamp_shade: is_lamp_shade,
                 ground: is_ground.then_some(env.ground.cycles_name()),
                 texture: m.base_color_texture.as_ref().and_then(&mut image_id),
@@ -261,7 +375,12 @@ fn snapshot(
     Ok(scene)
 }
 
-fn render(scene: Snapshot, path: &Path, cancel: &AtomicBool) -> Result<RenderReport, String> {
+fn render(
+    scene: Snapshot,
+    path: &Path,
+    cancel: &AtomicBool,
+    progress: &Mutex<Progress>,
+) -> Result<RenderReport, String> {
     let started = Instant::now();
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let dir = tmp.path();
@@ -298,9 +417,8 @@ fn render(scene: Snapshot, path: &Path, cancel: &AtomicBool) -> Result<RenderRep
     fs::write(&script, include_bytes!("../assets/render/cycles.py")).map_err(|e| e.to_string())?;
     let log = dir.join("blender.log");
     let out = fs::File::create(&log).map_err(|e| e.to_string())?;
-    let mut cmd = Command::new(
-        std::env::var_os("COZY_NOOK_BLENDER").unwrap_or_else(|| "blender".into()),
-    );
+    let mut cmd =
+        Command::new(std::env::var_os("COZY_NOOK_BLENDER").unwrap_or_else(|| "blender".into()));
     #[cfg(target_os = "linux")]
     if let Some(ld_path) = augmented_linux_hip_library_path() {
         cmd.env("LD_LIBRARY_PATH", ld_path);
@@ -310,6 +428,8 @@ fn render(scene: Snapshot, path: &Path, cancel: &AtomicBool) -> Result<RenderRep
             "--background",
             "--factory-startup",
             "--disable-autoexec",
+            "--log",
+            "render",
             "--python-exit-code",
             "1",
             "--python",
@@ -325,7 +445,23 @@ fn render(scene: Snapshot, path: &Path, cancel: &AtomicBool) -> Result<RenderRep
                 "Could not start Blender. Install Blender 4.2+ or set COZY_NOOK_BLENDER to its executable. {e}"
             )
         })?;
+    // Blender 4 and 5 use the same Sample N/M log record. Tail only new
+    // bytes and keep the original file available for error diagnostics.
+    let mut stream = fs::File::open(&log).ok();
+    let mut pending = Vec::new();
     loop {
+        if let Some(file) = &mut stream {
+            use std::io::Read;
+            let _ = file.read_to_end(&mut pending);
+            if let Some(last) = pending.iter().rposition(|b| *b == b'\n') {
+                if let Ok(mut state) = progress.lock() {
+                    for line in String::from_utf8_lossy(&pending[..=last]).lines() {
+                        state.read_line(line);
+                    }
+                }
+                pending.drain(..=last);
+            }
+        }
         if cancel.load(Ordering::Relaxed) {
             let _ = blender.kill();
             let _ = blender.wait();
@@ -350,8 +486,13 @@ fn render(scene: Snapshot, path: &Path, cancel: &AtomicBool) -> Result<RenderRep
         std::thread::sleep(Duration::from_millis(100));
     }
     let log_text = fs::read_to_string(&log).unwrap_or_default();
+    #[cfg(test)]
+    if let Some(dir) = std::env::var_os("COZY_NOOK_QA_DIR") {
+        let _ = fs::write(PathBuf::from(dir).join("cycles.log"), &log_text);
+    }
     let device = log_text
         .lines()
+        .rev()
         .find_map(|line| line.strip_prefix("COZY_NOOK_DEVICE:").map(str::trim))
         .unwrap_or("CPU")
         .to_owned();
@@ -463,10 +604,18 @@ pub fn update(
                     false,
                 );
                 job.last_render = Some(report.path);
+                if editor.gallery.open {
+                    editor.gallery.open();
+                }
+                editor.library_dirty = true;
             }
-            Ok(Err(message)) => editor.notify(message, true),
+            Ok(Err(message)) => {
+                job.last_error = Some(message.clone());
+                editor.notify(message, !job.cancelled());
+            }
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => {
+                job.last_error = Some("Photo render worker stopped".into());
                 editor.notify("Photo render worker stopped", true)
             }
         }
@@ -478,19 +627,26 @@ pub fn update(
     let Some(path) = job.request.take() else {
         return;
     };
-    let scene = match snapshot(&objects, &meshes, &materials, &images, &view, &editor, &catalog) {
+    let scene = match snapshot(
+        &objects, &meshes, &materials, &images, &view, &editor, &catalog,
+    ) {
         Ok(scene) => scene,
         Err(error) => {
+            job.last_error = Some(error.clone());
             editor.notify(error, true);
             return;
         }
     };
     let (tx, rx) = mpsc::channel();
     job.result = Some(Mutex::new(rx));
-    job.cancel.store(false, Ordering::Relaxed);
     let cancel = Arc::clone(&job.cancel);
+    let progress = Arc::new(Mutex::new(Progress {
+        started: Some(Instant::now()),
+        ..Default::default()
+    }));
+    job.progress = progress.clone();
     job.worker = Some(std::thread::spawn(move || {
-        let result = render(scene, &path, &cancel);
+        let result = render(scene, &path, &cancel, &progress);
         let _ = tx.send(result);
     }));
 }
@@ -534,7 +690,7 @@ mod tests {
             view.photo_quality = 0; // Draft 960px, 24 spp for fast visual check
             if inside_room {
                 let rooms = project.faces();
-                view.inside(&rooms[0]);
+                view.inside(&project, &rooms[0]);
             } else {
                 view.reset();
                 view.fit_project(&project);
@@ -544,6 +700,11 @@ mod tests {
         app.update();
         app.update();
 
+        let snap = read_scene(&mut app);
+        (app, snap)
+    }
+
+    fn read_scene(app: &mut App) -> Snapshot {
         let world = app.world_mut();
         let mut state = bevy::ecs::system::SystemState::<(
             Objects,
@@ -555,8 +716,176 @@ mod tests {
             Res<Catalog>,
         )>::new(world);
         let (objects, meshes, materials, images, view, editor, catalog) = state.get(world);
-        let snap = snapshot(&objects, &meshes, &materials, &images, &view, &editor, &catalog).unwrap();
-        (app, snap)
+        snapshot(
+            &objects, &meshes, &materials, &images, &view, &editor, &catalog,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn complete_house_roundtrips_and_renders_all_storeys() {
+        let (mut app, ground) = build_headless_app(14., GroundStyle::Grass, false, false);
+        let house = crate::samples::linden(app.world().resource::<Catalog>());
+        house.validate().unwrap();
+        assert_eq!(house.level_count(), 2);
+        assert_eq!(house.apertures(1).len(), 1);
+        assert_eq!(house.level(1).faces().len(), 2);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("linden.nookbundle");
+        crate::bundle::export_bundle(&house, dir.path(), None, &file).unwrap();
+        let opened = crate::bundle::import_bundle(&file, dir.path()).unwrap();
+        assert_eq!(opened.project, house);
+        {
+            let mut editor = app.world_mut().resource_mut::<Editor>();
+            editor.open_document(opened.project, None);
+            editor.whole_house = true;
+        }
+        app.update();
+        app.update();
+        let all = read_scene(&mut app);
+        assert!(all.objects.len() > ground.objects.len());
+        assert!(all.materials.iter().any(|m| m.water));
+        assert!(all.objects.iter().all(|obj| !obj.camera_hidden));
+        assert!(all.lights.iter().any(|l| l.position[1] > 2.85));
+        app.world_mut().resource_mut::<Editor>().whole_house = false;
+        app.update();
+        let single = read_scene(&mut app);
+        assert!(single.objects.len() < all.objects.len());
+        assert!(single.lights.iter().all(|l| l.position[1] < 2.85));
+    }
+
+    #[test]
+    #[ignore = "Render a real two-storey starter with the installed Blender"]
+    fn render_house_exterior() {
+        let (mut app, _) = build_headless_app(14., GroundStyle::Grass, false, false);
+        let house = crate::samples::linden(app.world().resource::<Catalog>());
+        let temp = tempfile::tempdir().unwrap();
+        let dir = std::env::var_os("COZY_NOOK_QA_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| temp.path().to_owned());
+        fs::create_dir_all(&dir).unwrap();
+        house.save(&dir.join("linden.nook")).unwrap();
+        crate::print::save(
+            &house,
+            app.world().resource::<Catalog>(),
+            &dir.join("linden.pdf"),
+        )
+        .unwrap();
+        app.world_mut()
+            .resource_mut::<SceneViewport>()
+            .restore(&house.views[0]);
+        {
+            let mut e = app.world_mut().resource_mut::<Editor>();
+            e.open_document(house, None);
+            e.whole_house = true;
+        }
+        app.update();
+        app.update();
+        let snap = read_scene(&mut app);
+        let progress = Mutex::<Progress>::default();
+        render(
+            snap,
+            &dir.join("linden.png"),
+            &AtomicBool::new(false),
+            &progress,
+        )
+        .unwrap();
+        println!("Cycles reported {:?}", progress.lock().unwrap().samples);
+        let png = fs::read(dir.join("linden.png")).unwrap();
+        let path = dir.join("linden.nookbundle");
+        let project = &app.world().resource::<Editor>().project;
+        crate::bundle::export_bundle(project, &dir, Some(&png), &path).unwrap();
+        let restored = crate::bundle::import_bundle(&path, temp.path()).unwrap();
+        assert_eq!(restored.project, *project);
+        assert_eq!(restored.preview_png, Some(png));
+        let bedroom = app.world().resource::<Editor>().project.views[1].clone();
+        app.world_mut()
+            .resource_mut::<SceneViewport>()
+            .restore(&bedroom);
+        app.world_mut()
+            .resource_mut::<Editor>()
+            .switch_level(bedroom.floor);
+        app.update();
+        app.update();
+        let snap = read_scene(&mut app);
+        render(
+            snap,
+            &dir.join("linden-bedroom.png"),
+            &AtomicBool::new(false),
+            &Mutex::default(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn progress_uses_blender_sample_counts_and_remaining_time() {
+        let mut state = Progress::default();
+        state.read_line("00:03.078  render | Fra: 1 | Remaining: 01:02.30 | Mem: 5M | Sample 4/48");
+        assert_eq!(state.samples, Some((4, 48)));
+        assert_eq!(state.remaining.unwrap().as_secs(), 62);
+        state.read_line("Fra:1 | Time:00:11.05 | Remaining:01:02:03.04 | Sample 8/48");
+        assert_eq!(state.remaining.unwrap().as_secs(), 3723);
+        state.read_line("00:15  render | Sample 48/48");
+        assert!(state.remaining.is_none());
+    }
+
+    #[test]
+    fn dragging_a_chair_or_moving_a_lamp_preserves_the_light_entity() {
+        let (mut app, _) = build_headless_app(10.5, GroundStyle::Studio, false, false);
+        fn light(app: &mut App) -> (Entity, Vec3) {
+            let w = app.world_mut();
+            let (id, t) = w
+                .query_filtered::<(Entity, &GlobalTransform), With<PointLight>>()
+                .single(w)
+                .unwrap();
+            (id, t.translation())
+        }
+        let first = light(&mut app);
+        for index in [3, 4] {
+            app.world_mut().resource_mut::<Editor>().edit(|p| {
+                p.furniture[index].position.x += 1.;
+                Ok(())
+            });
+            app.update();
+            let (entity, pos) = light(&mut app);
+            assert_eq!(entity, first.0);
+            let expected = first.1 + if index == 4 { Vec3::X } else { Vec3::ZERO };
+            assert!(pos.distance(expected) < 0.0001);
+        }
+    }
+
+    #[test]
+    fn relighting_a_fixture_reuses_geometry_and_home_releases_scene_entities() {
+        let (mut app, _) = build_headless_app(14., GroundStyle::Studio, false, false);
+        let mesh_ids = |app: &mut App| {
+            let world = app.world_mut();
+            world
+                .query_filtered::<&Mesh3d, With<LampShadePart>>()
+                .iter(world)
+                .map(|m| m.0.id())
+                .collect::<std::collections::HashSet<_>>()
+        };
+        let original = mesh_ids(&mut app);
+        assert!(!original.is_empty());
+        for v in [0.2, 0.3, 1.3, 2.1] {
+            app.world_mut().resource_mut::<Editor>().edit(|p| {
+                p.furniture[4].light = Some(lighting::LampConfig {
+                    intensity: v,
+                    ..Default::default()
+                });
+                Ok(())
+            });
+            app.update();
+            assert_eq!(mesh_ids(&mut app), original);
+        }
+        app.world_mut()
+            .resource_mut::<Editor>()
+            .perform(crate::editor::Action::Home, None);
+        app.update();
+        assert!(mesh_ids(&mut app).is_empty());
+        app.world_mut().resource_mut::<Editor>().screen = crate::editor::Screen::Editor;
+        app.update();
+        assert_eq!(mesh_ids(&mut app).len(), original.len());
     }
 
     #[test]
@@ -567,7 +896,7 @@ mod tests {
         assert!(snap_day.materials.iter().any(|m| m.glass));
         assert!(snap_day.materials.iter().any(|m| m.ground == Some("grass")));
         assert!(snap_day.materials.iter().any(|m| m.lamp_shade));
-        // Overhead Auto cutaway keeps ceiling slabs in Cycles with camera_hidden = true so lighting never jumps.
+        // The exporter marks auto-hidden slabs so Cycles can open the cutaway to daylight.
         assert!(snap_day.objects.iter().any(|o| o.camera_hidden));
 
         let (_app_night, snap_night) = build_headless_app(22.5, GroundStyle::Grass, true, true);
@@ -580,10 +909,11 @@ mod tests {
     #[test]
     #[ignore = "Runs local Blender Cycles to inspect rendered PNG quality visually"]
     fn render_visual_verification() {
-        let out_dir = Path::new(
-            "/home/giodec/.gemini/antigravity/brain/1b1e2274-4676-48e2-bca5-b4f81e6dd9f8/scratch",
-        );
-        let _ = fs::create_dir_all(out_dir);
+        let temp = tempfile::tempdir().unwrap();
+        let out_dir = std::env::var_os("COZY_NOOK_QA_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| temp.path().to_owned());
+        fs::create_dir_all(&out_dir).unwrap();
         let cancel = AtomicBool::new(false);
 
         // Save 2D floor plan thumbnail sample
@@ -596,15 +926,42 @@ mod tests {
         .unwrap();
 
         for (name, hour, ground, inside, crown) in [
-            ("render_day_grass.png", 10.5, GroundStyle::Grass, false, false),
-            ("render_morning_interior.png", 9.0, GroundStyle::Grass, true, false),
-            ("render_golden_interior.png", 18.0, GroundStyle::Grass, true, true),
-            ("render_night_interior.png", 22.5, GroundStyle::Grass, true, true),
+            (
+                "render_day_grass.png",
+                10.5,
+                GroundStyle::Grass,
+                false,
+                false,
+            ),
+            (
+                "render_morning_interior.png",
+                9.0,
+                GroundStyle::Grass,
+                true,
+                false,
+            ),
+            (
+                "render_golden_interior.png",
+                18.0,
+                GroundStyle::Grass,
+                true,
+                true,
+            ),
+            (
+                "render_night_interior.png",
+                22.5,
+                GroundStyle::Grass,
+                true,
+                true,
+            ),
         ] {
             let (_app, snap) = build_headless_app(hour, ground, inside, crown);
             let target = out_dir.join(name);
-            let report =
-                render(snap, &target, &cancel).unwrap_or_else(|e| panic!("{name} failed: {e}"));
+            let report = render(snap, &target, &cancel, &Mutex::default())
+                .unwrap_or_else(|e| panic!("{name} failed: {e}"));
+            let pixels = image::open(&target).unwrap().to_rgb8();
+            assert_eq!(pixels.dimensions(), (960, 640));
+            assert!(pixels.pixels().any(|p| p[0] > 35));
             println!(
                 "Rendered {} in {} on {}",
                 target.display(),
@@ -614,4 +971,3 @@ mod tests {
         }
     }
 }
-

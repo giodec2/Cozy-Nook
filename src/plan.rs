@@ -7,7 +7,7 @@ use crate::{
     catalog::{Catalog, CatalogItem},
     editing::{Handle, rotate},
     editor::{Editor, Gesture, PlanCamera, Selection, Tool},
-    model::{Furniture, Opening, OpeningKind, Point, Project, RoomFace, Wall},
+    model::{Furniture, Opening, OpeningKind, Point, Project, RoomFace, Storey, Wall},
     ui::{ACCENT, INK, MUTED, PAPER},
 };
 
@@ -44,7 +44,11 @@ pub(crate) fn draw(ui: &mut Ui, editor: &mut Editor, catalog: &Catalog) {
     if rect.width() < 5.0 || rect.height() < 5.0 {
         return;
     }
-    if editor.fit_plan {
+    let resized = editor
+        .plan_size
+        .replace(rect.size())
+        .is_some_and(|size| (size - rect.size()).length() > 32.);
+    if editor.fit_plan || resized && editor.gesture.is_none() {
         editor.camera = fit(rect, &editor.project);
         editor.fit_plan = false;
     }
@@ -64,7 +68,7 @@ pub(crate) fn draw(ui: &mut Ui, editor: &mut Editor, catalog: &Catalog) {
         ui.input(|input| input.key_down(Key::Space)) && !crate::ui::editing_text(ui.ctx());
     let pan = response.dragged_by(PointerButton::Middle)
         || response.dragged_by(PointerButton::Secondary)
-        || (keyboard_pan && response.dragged_by(PointerButton::Primary));
+        || ((keyboard_pan || editor.paint.open) && response.dragged_by(PointerButton::Primary));
     if pan {
         let shift = response.drag_delta() / view.camera.scale;
         view.camera.center =
@@ -75,11 +79,11 @@ pub(crate) fn draw(ui: &mut Ui, editor: &mut Editor, catalog: &Catalog) {
     let pointer = hover.map(|pos| view.world(pos));
     let free = ui.input(|input| input.modifiers.shift);
     let snap = editor.snap && !free;
-    let target = pointer.map(|point| snap_point(&editor.project, point, view, snap));
+    let target = pointer.map(|point| snap_point(editor, point, view, snap));
     let wall_endpoint = target.map(|point| constrained_wall_end(editor, point, view, snap));
     let opening = pointer.and_then(|point| proposed_opening(editor, point, view));
     let hit = pointer.and_then(|point| selection_at(&editor.project, &editor.rooms, point, view));
-    if !pan && !keyboard_pan {
+    if !pan && !keyboard_pan && !editor.trace.capturing() {
         handle_pointer(
             &response,
             editor,
@@ -129,16 +133,77 @@ pub(crate) fn draw(ui: &mut Ui, editor: &mut Editor, catalog: &Catalog) {
     let painter = ui.painter_at(rect);
     grid(&painter, view);
     for room in &editor.rooms {
+        let style = editor.project.style(room);
+        let tile = style
+            .and_then(|s| s.finishes.get(crate::finishes::FLOOR))
+            .map(|finish| (editor.paint.tile(ui.ctx(), finish), finish));
         floor(
             &painter,
             view,
             &room.polygon,
-            editor
-                .project
-                .style(room)
-                .map_or(editor.project.floor, |s| s.floor),
+            style.map_or(editor.project.floor, |s| s.floor),
+            tile,
         );
     }
+    crate::blueprint::draw(
+        ui,
+        &painter,
+        editor,
+        &response,
+        pointer,
+        |p| view.screen(p),
+        pan || keyboard_pan,
+    );
+    let active = editor.project.active;
+    let mut stair_target = None;
+    let stair_clicked = |tag: Rect, id: u64, down: bool| {
+        editor.tool == Tool::Select
+            && !editor.trace.capturing()
+            && ui
+                .interact(
+                    tag,
+                    egui::Id::new(("stairs", active, id, down)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(if down {
+                    "Edit these stairs on the floor below"
+                } else {
+                    "Go to the floor above"
+                })
+                .clicked()
+    };
+    let mut occupied = vec![];
+    if active > 0 {
+        let below = editor.project.level(active - 1);
+        if editor.show_below {
+            for w in &below.walls {
+                painter.add(Shape::dashed_line(
+                    &[view.screen(w.a), view.screen(w.b)],
+                    Stroke::new(1.5, BLUE.gamma_multiply(0.65)),
+                    7.,
+                    4.,
+                ));
+            }
+        }
+        for f in below
+            .furniture
+            .iter()
+            .filter(|f| f.asset == crate::building::STAIRS)
+        {
+            occupied.push(bounds_2d(f));
+            if let Some(tag) = draw_stairs(&painter, view, f, true, BLUE.gamma_multiply(0.18), BLUE)
+                && stair_clicked(tag, f.id, true)
+            {
+                stair_target = Some((active - 1, Some(f.id)));
+            }
+        }
+    }
+    let handles = if editor.paint.open {
+        &[][..]
+    } else {
+        editor.selected.as_slice()
+    };
     let mut wall_corners = Vec::with_capacity(editor.project.walls.len() * 4);
     for wall in &editor.project.walls {
         wall_corners.extend(draw_wall(
@@ -146,7 +211,7 @@ pub(crate) fn draw(ui: &mut Ui, editor: &mut Editor, catalog: &Catalog) {
             view,
             &editor.project,
             wall,
-            editor.selected.contains(&Selection::Wall(wall.id)),
+            handles.contains(&Selection::Wall(wall.id)),
         ));
     }
     let mut symbols = Rect::from_points(&wall_corners);
@@ -162,7 +227,7 @@ pub(crate) fn draw(ui: &mut Ui, editor: &mut Editor, catalog: &Catalog) {
                 view,
                 wall,
                 opening,
-                editor.selected.contains(&Selection::Opening(opening.id)),
+                handles.contains(&Selection::Opening(opening.id)),
                 false,
             ));
         }
@@ -177,7 +242,16 @@ pub(crate) fn draw(ui: &mut Ui, editor: &mut Editor, catalog: &Catalog) {
             ));
         }
     }
-    for item in &editor.project.furniture {
+    for item in plan_order(&editor.project) {
+        let (lo, hi) = bounds_2d(item);
+        let bounds = Rect::from_two_pos(view.screen(lo), view.screen(hi));
+        occupied.push((lo, hi));
+        if item.site().is_some() && bounds.intersects(rect) {
+            symbols = symbols.union(bounds.intersect(rect.shrink(66.)));
+        }
+        if !bounds.expand(36.).intersects(rect) {
+            continue;
+        }
         let texture = catalog
             .get(&item.asset)
             .filter(|entry| !entry.model.is_empty())
@@ -224,24 +298,30 @@ pub(crate) fn draw(ui: &mut Ui, editor: &mut Editor, catalog: &Catalog) {
                     })
                     .id()
             });
-        draw_furniture(
+        if let Some(tag) = draw_furniture(
             &painter,
             view,
             item,
             item.position,
-            editor.selected.contains(&Selection::Furniture(item.id)),
+            handles.contains(&Selection::Furniture(item.id)),
             false,
             texture,
-        );
+        ) && stair_clicked(tag, item.id, false)
+        {
+            stair_target = Some((active + 1, None));
+        }
     }
-    for room in &editor.rooms {
+    for (room, &area) in editor.rooms.iter().zip(&editor.floor_areas) {
         area_label(
             &painter,
             view,
             room,
+            area,
             editor.project.style(room).map(|s| s.name.as_str()),
+            &occupied,
         );
     }
+    crate::alignment::paint(&editor.guides, &painter, |p| Some(view.screen(p)));
     if let Some(Gesture::Marquee { start, end, .. }) = &editor.gesture {
         painter.rect(
             Rect::from_two_pos(view.screen(*start), view.screen(*end)),
@@ -252,7 +332,7 @@ pub(crate) fn draw(ui: &mut Ui, editor: &mut Editor, catalog: &Catalog) {
         );
     }
     outer_dimensions(&painter, view, &wall_corners, symbols, &editor.rooms);
-    if let [Selection::Wall(id)] = editor.selected.as_slice()
+    if let [Selection::Wall(id)] = handles
         && let Some(w) = editor.project.walls.iter().find(|w| w.id == *id)
     {
         dimension(
@@ -267,6 +347,23 @@ pub(crate) fn draw(ui: &mut Ui, editor: &mut Editor, catalog: &Catalog) {
 
     if let (Some(a), Some(b)) = (editor.start, target) {
         match editor.tool {
+            Tool::Site(kind) => {
+                if let Some(item) = kind.between(0, a, b) {
+                    draw_furniture(&painter, view, &item, item.position, true, true, None);
+                    let text = if kind.linear() {
+                        format!("{:.2} m", item.width)
+                    } else {
+                        format!("{:.2} × {:.2} m", item.width, item.depth)
+                    };
+                    painter.text(
+                        view.screen(item.position),
+                        Align2::CENTER_CENTER,
+                        text,
+                        FontId::proportional(14.),
+                        INK,
+                    );
+                }
+            }
             Tool::Wall => {
                 let b = wall_endpoint.unwrap_or(b);
                 painter.line_segment([view.screen(a), view.screen(b)], Stroke::new(4.0, ACCENT));
@@ -280,7 +377,9 @@ pub(crate) fn draw(ui: &mut Ui, editor: &mut Editor, catalog: &Catalog) {
                 );
             }
             Tool::Room => {
-                let b = room_end(editor, a, b);
+                let end = room_end(editor, a, b);
+                let [a, b] =
+                    room_outline(editor, a, end, snap).map_or([a, end], |(_, edges)| edges);
                 let interior = Rect::from_two_pos(view.screen(a), view.screen(b));
                 painter.rect(
                     interior,
@@ -330,18 +429,42 @@ pub(crate) fn draw(ui: &mut Ui, editor: &mut Editor, catalog: &Catalog) {
             .or(editor.placement.as_ref())
             .and_then(|id| catalog.get(id)),
     ) {
-        let item = piece(item, 0, point, editor.place_rotation);
-        let texture = editor.top_views.get(&item.asset).map(|t| t.id());
-        draw_furniture(&painter, view, &item, point, true, true, texture);
-    } else if let Some(point) =
-        target.filter(|_| matches!(editor.tool, Tool::Room | Tool::Wall | Tool::Measure))
-    {
+        if let Some(kind) = item.opening_kind() {
+            if let Ok(o) = Opening::propose(&editor.project, point, kind, Some(item), 0.32)
+                && let Some(w) = editor.project.walls.iter().find(|w| w.id == o.wall)
+            {
+                draw_opening(&painter, view, w, &o, false, true);
+            } else {
+                painter.text(
+                    view.screen(point) + vec2(0., -24.),
+                    Align2::CENTER_BOTTOM,
+                    "Choose a clear wall",
+                    FontId::proportional(14.),
+                    crate::ui::ERROR,
+                );
+            }
+        } else {
+            let (point, guides) = placement(editor, item, point, snap);
+            crate::alignment::paint(&guides, &painter, |p| Some(view.screen(p)));
+            let item = piece(item, 0, point, editor.place_rotation);
+            let texture = editor.top_views.get(&item.asset).map(|t| t.id());
+            draw_furniture(&painter, view, &item, point, true, true, texture);
+        }
+    } else if let Some(point) = target.filter(|_| {
+        matches!(
+            editor.tool,
+            Tool::Room | Tool::Wall | Tool::Measure | Tool::Site(_)
+        )
+    }) {
         painter.circle(view.screen(point), 4.5, PAPER, Stroke::new(1.7, ACCENT));
     }
 
     if editor.project.walls.is_empty()
         && editor.project.furniture.is_empty()
-        && editor.tool == Tool::Select
+        && matches!(editor.tool, Tool::Room | Tool::Select)
+        && editor.start.is_none()
+        && editor.project.active == 0
+        && editor.project.blueprint.is_none()
         && !pan
         && dragging.is_none()
     {
@@ -349,14 +472,22 @@ pub(crate) fn draw(ui: &mut Ui, editor: &mut Editor, catalog: &Catalog) {
         painter.text(
             anchor - vec2(0.0, 15.0),
             Align2::CENTER_CENTER,
-            "Make room.",
+            if editor.tool == Tool::Room {
+                "Draw your first room"
+            } else {
+                "Make room."
+            },
             FontId::new(39.0, crate::ui::serif()),
             INK,
         );
         painter.text(
             anchor + vec2(0.0, 23.0),
             Align2::CENTER_CENTER,
-            "Choose Draw room or Draw wall to begin.",
+            if editor.tool == Tool::Room {
+                "Drag a rectangle or click two corners."
+            } else {
+                "Choose Draw room or Draw wall to begin."
+            },
             FontId::proportional(14.0),
             MUTED,
         );
@@ -393,47 +524,95 @@ pub(crate) fn draw(ui: &mut Ui, editor: &mut Editor, catalog: &Catalog) {
         && let Some(id) = response.dnd_release_payload::<String>()
         && let Some((point, item)) = target.zip(catalog.get(&id))
     {
-        insert_furniture(editor, item, point);
+        insert_furniture(editor, item, point, snap);
     }
     editor.camera = view.camera;
+    if let Some((level, flight)) = stair_target {
+        editor.switch_level(level);
+        if editor.project.active == level
+            && let Some(id) = flight
+        {
+            editor.select(Some(Selection::Furniture(id)));
+        }
+    }
 }
 
 fn zoom(view: &mut View, pointer: Pos2, multiplier: f32) {
     let anchor = view.world(pointer);
-    view.camera.scale = (view.camera.scale * multiplier).clamp(12.0, 480.0);
+    view.camera.scale = (view.camera.scale * multiplier).clamp(0.5, 480.0);
     view.camera.center = view.camera.center + (anchor - view.world(pointer));
 }
 
-fn fit(rect: Rect, project: &Project) -> PlanCamera {
-    project.bounds().map_or_else(PlanCamera::default, |(a, b)| {
+pub(crate) fn fit(rect: Rect, project: &Project) -> PlanCamera {
+    let mut bounds = project.bounds().or_else(|| {
+        project
+            .active
+            .checked_sub(1)
+            .and_then(|i| project.level(i).bounds())
+    });
+    if let Some(b) = project.blueprint.as_ref().filter(|b| b.visible) {
+        let (lo, hi) = b.bounds();
+        bounds = Some(bounds.map_or((lo, hi), |(a, b)| {
+            (
+                Point::new(a.x.min(lo.x), a.y.min(lo.y)),
+                Point::new(b.x.max(hi.x), b.y.max(hi.y)),
+            )
+        }));
+    }
+    bounds.map_or_else(PlanCamera::default, |(a, b)| {
         let scale_x = (rect.width() - 150.0).max(170.0) / ((b.x - a.x) as f32 + 0.7);
         let scale_y = (rect.height() - 146.0).max(190.0) / ((b.y - a.y) as f32 + 0.7);
         PlanCamera {
             center: a.midpoint(b),
-            scale: scale_x.min(scale_y).clamp(12.0, 170.0),
+            scale: scale_x.min(scale_y).clamp(0.5, 170.0),
         }
     })
 }
 
-fn snap_point(project: &Project, point: Point, view: View, enabled: bool) -> Point {
+fn trace_level(editor: &Editor) -> Option<&Storey> {
+    (editor.show_below
+        && editor.project.active > 0
+        && matches!(editor.tool, Tool::Room | Tool::Wall | Tool::Measure))
+    .then(|| editor.project.level(editor.project.active - 1))
+}
+
+fn room_outline(
+    editor: &Editor,
+    a: Point,
+    b: Point,
+    snap: bool,
+) -> Option<([Point; 4], [Point; 2])> {
+    let guide = if snap && !editor.room_exact {
+        trace_level(editor)
+    } else {
+        None
+    };
+    editor.project.room_outline(a, b, guide)
+}
+
+fn snap_point(editor: &Editor, point: Point, view: View, enabled: bool) -> Point {
     if !enabled {
         return point;
     }
-    let tolerance = 11.0 / f64::from(view.camera.scale);
-    project
-        .walls
-        .iter()
-        .flat_map(|wall| [wall.a, wall.b])
-        .filter(|vertex| vertex.dist(point) < tolerance)
-        .min_by(|a, b| a.dist(point).total_cmp(&b.dist(point)))
-        .or_else(|| {
-            project
-                .walls
-                .iter()
-                .map(|wall| wall.point_at(wall.offset_at(point).clamp(0.0, wall.length())))
-                .filter(|vertex| vertex.dist(point) < tolerance * 0.65)
-                .min_by(|a, b| a.dist(point).total_cmp(&b.dist(point)))
-        })
+    let tolerance = (11.0 / f64::from(view.camera.scale)).min(0.35);
+    let snap_to = |floor: &Storey| {
+        floor
+            .walls
+            .iter()
+            .flat_map(|wall| [wall.a, wall.b])
+            .filter(|vertex| vertex.dist(point) < tolerance)
+            .min_by(|a, b| a.dist(point).total_cmp(&b.dist(point)))
+            .or_else(|| {
+                floor
+                    .walls
+                    .iter()
+                    .map(|w| w.point_at(w.offset_at(point).clamp(0., w.length())))
+                    .filter(|p| p.dist(point) < tolerance * 0.65)
+                    .min_by(|a, b| a.dist(point).total_cmp(&b.dist(point)))
+            })
+    };
+    snap_to(&editor.project)
+        .or_else(|| trace_level(editor).and_then(snap_to))
         .unwrap_or_else(|| grid_point(point))
 }
 
@@ -454,6 +633,11 @@ fn constrained_wall_end(editor: &Editor, point: Point, view: View, snap: bool) -
                 .project
                 .walls
                 .iter()
+                .chain(
+                    trace_level(editor)
+                        .into_iter()
+                        .flat_map(|floor| &floor.walls),
+                )
                 .any(|wall| wall.contains_point(point)))
     {
         if delta.x.abs() < tolerance {
@@ -502,35 +686,14 @@ fn proposed_opening(editor: &Editor, point: Point, view: View) -> Option<Opening
         Tool::Window => OpeningKind::Window,
         _ => return None,
     };
-    let wall = nearest_wall(&editor.project, point, view)?;
-    let (width, height, sill) = match kind {
-        OpeningKind::Door => (0.90, 2.10, 0.0),
-        OpeningKind::Window => (1.20, 1.20, 0.87),
-    };
-    let minimum = width / 2.0 + 0.02;
-    let maximum = wall.length() - minimum;
-    if maximum < minimum || wall.height < height + sill {
-        return None;
-    }
-    let offset = wall.offset_at(point).clamp(minimum, maximum);
-    if editor.project.openings.iter().any(|item| {
-        item.wall == wall.id && (item.offset - offset).abs() < (item.width + width) / 2.0 + 0.015
-    }) {
-        return None;
-    }
-    Some(Opening {
-        finishes: Default::default(),
-        hinge_right: false,
-        reverse_swing: false,
-        angle: crate::model::default_door_angle(),
-        id: editor.project.next_id(),
-        wall: wall.id,
-        offset,
-        width,
-        height,
-        sill,
+    Opening::propose(
+        &editor.project,
+        point,
         kind,
-    })
+        None,
+        8.0 / f64::from(view.camera.scale),
+    )
+    .ok()
 }
 
 fn selection_at(
@@ -539,15 +702,19 @@ fn selection_at(
     point: Point,
     view: View,
 ) -> Option<Selection> {
-    for item in project.furniture.iter().rev() {
-        let local = rotate(point - item.position, -item.rotation);
-        let size = item.plan_extents();
-        if local.x.abs() < f64::from(size.x) * 0.5
-            && local.y.abs() < f64::from(size.z) * 0.5
-            && (!item.tilted() || crate::picking::Ray::above_item(point, item))
-        {
-            return Some(Selection::Furniture(item.id));
-        }
+    let topmost = project
+        .furniture
+        .iter()
+        .filter(|item| {
+            let local = rotate(point - item.position, -item.rotation);
+            let size = item.plan_extents();
+            local.x.abs() < f64::from(size.x) * 0.5
+                && local.y.abs() < f64::from(size.z) * 0.5
+                && (!item.tilted() || crate::picking::Ray::above_item(point, item))
+        })
+        .max_by_key(|item| plan_layer(item));
+    if let Some(item) = topmost {
+        return Some(Selection::Furniture(item.id));
     }
     for o in project
         .openings
@@ -743,17 +910,26 @@ fn handle_pointer(
     hit: Option<Selection>,
     snap: bool,
 ) {
+    if editor.paint.open {
+        if response.clicked_by(PointerButton::Primary) {
+            editor.select(hit);
+        }
+        return;
+    }
     if editor.tool == Tool::Select {
         select_gesture(response, editor, view, hit, snap);
         return;
     }
-    let drawing = matches!(editor.tool, Tool::Room | Tool::Wall | Tool::Measure);
+    let drawing = matches!(
+        editor.tool,
+        Tool::Room | Tool::Wall | Tool::Measure | Tool::Site(_)
+    );
     if drawing
         && response.drag_started_by(PointerButton::Primary)
         && editor.start.is_none()
         && let Some(origin) = response.ctx.input(|i| i.pointer.press_origin())
     {
-        editor.start = Some(snap_point(&editor.project, view.world(origin), view, snap));
+        editor.start = Some(snap_point(editor, view.world(origin), view, snap));
     }
     let Some(point) = target.filter(|_| {
         response.clicked_by(PointerButton::Primary)
@@ -763,15 +939,22 @@ fn handle_pointer(
     };
     match editor.tool {
         Tool::Select => unreachable!(),
+        Tool::Site(kind) => match editor.start.take() {
+            None => editor.start = Some(point),
+            Some(a) => crate::site::place(editor, kind, a, point),
+        },
         Tool::Room => match editor.start {
             None => editor.start = Some(point),
             Some(a) => {
-                let b = room_end(editor, a, point);
+                let end = room_end(editor, a, point);
+                let Some((corners, [a, b])) = room_outline(editor, a, end, snap) else {
+                    editor.notify("Choose inside dimensions of at least 0.35 m.", true);
+                    return;
+                };
                 if editor.edit(|project| {
-                    project
-                        .add_room(a, b)
-                        .then_some(())
-                        .ok_or_else(|| "Choose room dimensions of at least 0.35 m.".into())
+                    project.add_outline(corners).then_some(()).ok_or_else(|| {
+                        "This outline is already enclosed or too close to a wall end.".into()
+                    })
                 }) {
                     editor.set_tool(Tool::Select);
                     let center = a.midpoint(b);
@@ -801,16 +984,7 @@ fn handle_pointer(
         },
         Tool::Door | Tool::Window => {
             if let Some(opening) = opening {
-                let item = opening.clone();
-                let id = item.id;
-                if editor.edit(|project| {
-                    project.openings.push(item);
-                    Ok(())
-                }) && !response.ctx.input(|i| i.modifiers.shift)
-                {
-                    editor.set_tool(Tool::Select);
-                    editor.select(Some(Selection::Opening(id)));
-                }
+                editor.insert_opening(opening.clone(), response.ctx.input(|i| i.modifiers.shift));
             } else {
                 editor.notify("Choose a clear section of wall for the opening", true);
             }
@@ -825,14 +999,15 @@ fn handle_pointer(
         }
         Tool::Place => {
             if let Some(item) = editor.placement.as_ref().and_then(|id| catalog.get(id)) {
-                insert_furniture(editor, item, point);
+                insert_furniture(editor, item, point, snap);
             }
         }
     }
 }
 
-fn piece(item: &CatalogItem, id: u64, position: Point, rotation: f64) -> Furniture {
+pub(crate) fn piece(item: &CatalogItem, id: u64, position: Point, rotation: f64) -> Furniture {
     Furniture {
+        stairs: None,
         finishes: Default::default(),
         id,
         asset: item.id.clone(),
@@ -849,8 +1024,39 @@ fn piece(item: &CatalogItem, id: u64, position: Point, rotation: f64) -> Furnitu
     }
 }
 
-pub(crate) fn insert_furniture(editor: &mut Editor, item: &CatalogItem, position: Point) {
+pub(crate) fn placement(
+    editor: &Editor,
+    item: &CatalogItem,
+    point: Point,
+    snap: bool,
+) -> (Point, Vec<crate::alignment::Guide>) {
+    if !snap {
+        return (point, vec![]);
+    }
+    let f = piece(item, 0, point, editor.place_rotation);
+    let tolerance = (9. / f64::from(editor.camera.scale)).clamp(0.025, 0.10);
+    crate::alignment::snap(&editor.project, &f, point, tolerance, editor.wall_gap)
+}
+
+pub(crate) fn insert_furniture(
+    editor: &mut Editor,
+    item: &CatalogItem,
+    position: Point,
+    snap: bool,
+) {
+    if let Some(kind) = item.opening_kind() {
+        let placement = Opening::propose(&editor.project, position, kind, Some(item), 0.32);
+        match placement {
+            Ok(opening) => editor.insert_opening(opening, false),
+            Err(error) => {
+                editor.place(item.id.clone());
+                editor.notify(error, true);
+            }
+        }
+        return;
+    }
     let id = editor.project.next_id();
+    let (position, _) = placement(editor, item, position, snap);
     let furniture = piece(item, id, position, editor.place_rotation);
     if editor.edit(|project| {
         project.furniture.push(furniture);
@@ -865,7 +1071,15 @@ fn grid(painter: &Painter, view: View) {
     painter.rect_filled(view.rect, 0, Color32::from_rgb(248, 249, 242));
     let a = view.world(view.rect.left_top());
     let b = view.world(view.rect.right_bottom());
-    let step = if view.camera.scale > 38.0 { 0.25 } else { 1.0 };
+    let step = if view.camera.scale > 38.0 {
+        0.25
+    } else if view.camera.scale >= 8. {
+        1.0
+    } else if view.camera.scale >= 2. {
+        5.0
+    } else {
+        25.0
+    };
     for index in (a.x / step).floor() as i32..=(b.x / step).ceil() as i32 {
         let x = view.screen(Point::new(f64::from(index) * step, 0.0)).x;
         let major = step == 1.0 || index % 4 == 0;
@@ -890,15 +1104,39 @@ fn rgb(color: [u8; 3]) -> Color32 {
     Color32::from_rgb(color[0], color[1], color[2])
 }
 
-fn floor(painter: &Painter, view: View, polygon: &[Point], color: [u8; 3]) {
+fn floor(
+    painter: &Painter,
+    view: View,
+    polygon: &[Point],
+    color: [u8; 3],
+    tile: Option<(egui::TextureId, &crate::finishes::Finish)>,
+) {
     let flat: Vec<_> = polygon.iter().flat_map(|p| [p.x, p.y]).collect();
     if let Ok(indices) = earcutr::earcut(&flat, &[], 2) {
         let mut mesh = egui::Mesh::default();
-        for point in polygon {
-            mesh.colored_vertex(view.screen(*point), rgb(color));
+        if let Some((id, finish)) = tile {
+            mesh.texture_id = id;
+            let [w, h] = crate::finishes::texture(&finish.texture)
+                .expect("validated floor")
+                .metres;
+            let color = rgb(finish.colour.unwrap_or([255; 3]));
+            for point in polygon {
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: view.screen(*point),
+                    uv: egui::pos2(point.x as f32 / w, point.y as f32 / h),
+                    color,
+                });
+            }
+        } else {
+            for point in polygon {
+                mesh.colored_vertex(view.screen(*point), rgb(color));
+            }
         }
         mesh.indices = indices.into_iter().map(|index| index as u32).collect();
         painter.add(Shape::mesh(mesh));
+    }
+    if tile.is_some() {
+        return;
     }
     let top = polygon.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
     let bottom = polygon
@@ -932,29 +1170,121 @@ fn floor(painter: &Painter, view: View, polygon: &[Point], color: [u8; 3]) {
     }
 }
 
-fn area_label(painter: &Painter, view: View, room: &RoomFace, name: Option<&str>) {
-    let polygon = &room.polygon;
-    let signed = polygon
-        .iter()
-        .zip(polygon.iter().cycle().skip(1))
-        .map(|(a, b)| a.x * b.y - a.y * b.x)
-        .sum::<f64>();
-    if signed.abs() > 0.01 && view.camera.scale > 40.0 {
-        let at = view.screen(room.interior());
-        let area = signed.abs() / 2.0;
-        let label = format!("{area:.1} m²");
-        let label = name
-            .filter(|n| !n.is_empty())
-            .map_or_else(|| label.clone(), |name| format!("{name} · {label}"));
-        let galley = painter.layout_no_wrap(label, FontId::proportional(13.0), INK);
-        let label_rect = Rect::from_center_size(at, galley.size() + vec2(16.0, 8.0));
-        painter.rect_filled(
-            label_rect,
-            12,
-            Color32::from_rgba_unmultiplied(251, 249, 239, 223),
-        );
-        painter.galley(at - galley.size() / 2.0, galley, INK);
+/// Keep paving and rugs underneath the pieces standing on them, even if they
+/// were added last. Items within each layer retain their insertion order.
+fn plan_layer(f: &Furniture) -> u8 {
+    use crate::site::Kind;
+    match f.site() {
+        Some(Kind::Driveway | Kind::Patio | Kind::Balcony | Kind::Mound | Kind::Hollow) => 0,
+        _ if f.elevation > 0.02 => 3,
+        _ if f.height < 0.08 || f.asset == "rug" => 1,
+        _ => 2,
     }
+}
+
+pub(crate) fn plan_order(floor: &Storey) -> Vec<&Furniture> {
+    let mut pieces: Vec<_> = floor.furniture.iter().collect();
+    pieces.sort_by_key(|f| plan_layer(f));
+    pieces
+}
+
+pub(crate) fn bounds_2d(f: &Furniture) -> (Point, Point) {
+    let size = f.plan_extents();
+    let (sin, cos) = f.rotation.sin_cos();
+    let (w, h) = (f64::from(size.x), f64::from(size.z));
+    let offset = Point::new(w * cos.abs() + h * sin.abs(), w * sin.abs() + h * cos.abs()) * 0.5;
+    (f.position - offset, f.position + offset)
+}
+
+/// Prefer clear floor space near the centre. Work in metres so printed plans
+/// and the interactive view can share the same label placement rules.
+pub(crate) fn label_centre(room: &RoomFace, size: Point, occupied: &[(Point, Point)]) -> Point {
+    let origin = room.interior();
+    let Some(span) = room.rectangular_size() else {
+        return origin;
+    };
+    let (lo, hi) = room.polygon.iter().fold((origin, origin), |(a, b), p| {
+        (
+            Point::new(a.x.min(p.x), a.y.min(p.y)),
+            Point::new(b.x.max(p.x), b.y.max(p.y)),
+        )
+    });
+    let centre = lo.midpoint(hi);
+    let half = size * 0.5;
+    let margin = (span - size) * 0.5;
+    if margin.x < 0. || margin.y < 0. {
+        return centre;
+    }
+    let clear = |p: Point| {
+        occupied.iter().all(|&(a, b)| {
+            b.x < p.x - half.x || a.x > p.x + half.x || b.y < p.y - half.y || a.y > p.y + half.y
+        })
+    };
+    if clear(centre) {
+        return centre;
+    }
+    for fraction in [0.44, 0.84] {
+        let offset = margin * fraction;
+        for (x, y) in [
+            (0., 1.),
+            (-1., 0.),
+            (1., 0.),
+            (0., -1.),
+            (-1., 1.),
+            (1., 1.),
+            (-1., -1.),
+            (1., -1.),
+        ] {
+            let at = centre + Point::new(x * offset.x, y * offset.y);
+            if clear(at) {
+                return at;
+            }
+        }
+    }
+    centre
+}
+
+fn area_label(
+    painter: &Painter,
+    view: View,
+    room: &RoomFace,
+    area: f64,
+    name: Option<&str>,
+    occupied: &[(Point, Point)],
+) {
+    if area <= 0.005 || view.camera.scale <= 18. {
+        return;
+    }
+    let span = room
+        .rectangular_size()
+        .map_or_else(|| area.sqrt(), |size| size.x);
+    let width = view.metres(span);
+    let label = format!("{area:.1} m²");
+    let full = name
+        .filter(|s| !s.trim().is_empty())
+        .map(|name| format!("{name} · {label}"));
+    let font = FontId::proportional(13.);
+    let galley = full
+        .map(|text| painter.layout_no_wrap(text, font.clone(), INK))
+        .filter(|text| text.size().x + 20. <= width)
+        .unwrap_or_else(|| painter.layout_no_wrap(label, font, INK));
+    if galley.size().x + 20. > width {
+        return;
+    }
+    let size = galley.size() + vec2(16., 8.);
+    let footprint = (size + vec2(8., 8.)) / view.camera.scale;
+    let at = view.screen(label_centre(
+        room,
+        Point::new(footprint.x as f64, footprint.y as f64),
+        occupied,
+    ));
+    let label_rect = Rect::from_center_size(at, size);
+    painter.rect_filled(
+        label_rect,
+        12,
+        Color32::from_rgba_unmultiplied(251, 249, 239, 223),
+    );
+    painter.galley(at - galley.size() / 2., galley, INK);
 }
 
 fn draw_wall(
@@ -964,17 +1294,7 @@ fn draw_wall(
     wall: &Wall,
     selected: bool,
 ) -> [Pos2; 4] {
-    let dir = (wall.b - wall.a) / wall.length();
-    let side = Point::new(-dir.y, dir.x) * (wall.thickness / 2.);
-    let start = project.join_cut(wall, true);
-    let end = project.join_cut(wall, false);
-    let corners = [
-        wall.a - side + dir * start[0],
-        wall.a + side + dir * start[1],
-        wall.b + side + dir * end[1],
-        wall.b - side + dir * end[0],
-    ]
-    .map(|p| view.screen(p));
+    let corners = project.wall_corners(wall).map(|p| view.screen(p));
     let ink = if selected { ACCENT } else { WALL };
     painter.add(Shape::convex_polygon(corners.to_vec(), ink, Stroke::NONE));
     for (key, a, b) in [
@@ -1058,6 +1378,52 @@ fn draw_opening(
     }
 }
 
+fn draw_stairs(
+    painter: &Painter,
+    view: View,
+    f: &Furniture,
+    down: bool,
+    fill: Color32,
+    ink: Color32,
+) -> Option<Rect> {
+    let point = |x: f64, z: f64| {
+        view.screen(f.position + rotate(Point::new(x * f.width, z * f.depth), f.rotation))
+    };
+    painter.add(Shape::convex_polygon(
+        f.footprint().into_iter().map(|p| view.screen(p)).collect(),
+        fill,
+        Stroke::new(1.2, ink),
+    ));
+    for i in 1..f.step_count() {
+        let z = i as f64 / f.step_count() as f64 - 0.5;
+        painter.line_segment(
+            [point(-0.5, z), point(0.5, z)],
+            Stroke::new(1., ink.gamma_multiply(0.64)),
+        );
+    }
+    for &side in f.stairs.unwrap_or_default().rails.sides() {
+        let x = f64::from(side) * 0.46;
+        painter.line_segment([point(x, -0.48), point(x, 0.48)], Stroke::new(1.6, ink));
+    }
+    let dir = if down { 1. } else { -1. };
+    let start = point(0., -dir * 0.32);
+    let end = point(0., dir * 0.41);
+    painter.arrow(start, end - start, Stroke::new(1.6, INK));
+    if view.metres(f.depth) <= 52. {
+        return None;
+    }
+    let tag = Rect::from_center_size(start, vec2(27., 18.));
+    painter.rect_filled(tag, 5, if down { BLUE } else { PAPER });
+    painter.text(
+        start,
+        Align2::CENTER_CENTER,
+        if down { "DN" } else { "UP" },
+        FontId::proportional(11.),
+        if down { PAPER } else { INK },
+    );
+    Some(tag)
+}
+
 fn draw_furniture(
     painter: &Painter,
     view: View,
@@ -1066,7 +1432,8 @@ fn draw_furniture(
     selected: bool,
     ghost: bool,
     top_view: Option<egui::TextureId>,
-) {
+) -> Option<Rect> {
+    let mut stair_tag = None;
     let ink = if selected {
         ACCENT
     } else {
@@ -1133,6 +1500,33 @@ fn draw_furniture(
         }
         mesh.indices.extend([0, 1, 2, 0, 2, 3]);
         painter.add(Shape::mesh(mesh));
+    } else if item.asset.contains(':') && !ghost {
+        // Preserve the footprint while a library model is loading or unavailable.
+        let amber = Color32::from_rgb(157, 88, 23);
+        let corners = [
+            point(-0.5, -0.5),
+            point(0.5, -0.5),
+            point(0.5, 0.5),
+            point(-0.5, 0.5),
+        ];
+        painter.add(Shape::convex_polygon(
+            corners.to_vec(),
+            Color32::from_rgb(255, 235, 191),
+            Stroke::new(1.3, amber),
+        ));
+        for i in 0..2 {
+            painter.line_segment([corners[i], corners[i + 2]], Stroke::new(1., amber));
+        }
+        if size.x.min(size.z) * view.camera.scale > 23. {
+            painter.circle_filled(point(0., 0.), 10., PAPER);
+            painter.text(
+                point(0., 0.),
+                Align2::CENTER_CENTER,
+                "?",
+                FontId::proportional(15.),
+                amber,
+            );
+        }
     } else if item.tilted() {
         let corners = item.floor_corners().map(|p| view.screen(p));
         for [a, b, c, d] in [
@@ -1151,6 +1545,76 @@ fn draw_furniture(
         }
     } else {
         match item.asset.as_str() {
+            _ if item.site().is_some() => {
+                let kind = item.site().unwrap();
+                use crate::site::Kind;
+                if kind == Kind::Tree || kind.relief() {
+                    for k in 0..4 {
+                        let r = 0.5 - k as f64 * 0.095;
+                        let pts = (0..36)
+                            .map(|i| {
+                                let a = i as f64 * std::f64::consts::TAU / 36.;
+                                point(a.cos() * r, a.sin() * r)
+                            })
+                            .collect();
+                        painter.add(Shape::convex_polygon(
+                            pts,
+                            if k == 0 {
+                                material.gamma_multiply(if kind == Kind::Tree {
+                                    0.95
+                                } else {
+                                    0.45
+                                })
+                            } else {
+                                Color32::TRANSPARENT
+                            },
+                            Stroke::new(1., ink),
+                        ));
+                    }
+                } else {
+                    outline(-0.5, -0.5, 0.5, 0.5, material, 1.3);
+                    if kind == Kind::Pool {
+                        outline(-0.5, -0.5, 0.5, 0.5, PAPER, 1.);
+                        outline(-0.46, -0.46, 0.46, 0.46, material, 1.);
+                        for i in -2..=2 {
+                            let y = i as f64 * 0.14;
+                            painter.line_segment(
+                                [point(-0.28, y), point(0.28, y)],
+                                Stroke::new(1., PAPER.gamma_multiply(0.6)),
+                            );
+                        }
+                    } else if kind == Kind::Balcony {
+                        painter.add(Shape::line(
+                            vec![
+                                point(-0.48, -0.5),
+                                point(-0.48, 0.48),
+                                point(0.48, 0.48),
+                                point(0.48, -0.5),
+                            ],
+                            Stroke::new(2., INK),
+                        ));
+                    } else if kind == Kind::Garden {
+                        for i in -1..=1 {
+                            for j in -2..=2 {
+                                painter.circle_filled(
+                                    point(i as f64 * 0.3, j as f64 * 0.18),
+                                    view.metres(item.width.min(item.depth) * 0.065),
+                                    INK.gamma_multiply(0.35),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            crate::building::STAIRS => {
+                stair_tag = draw_stairs(painter, view, item, false, material, ink);
+            }
+            crate::building::VOID => {
+                outline(-0.5, -0.5, 0.5, 0.5, PAPER, 1.3);
+                for i in [-0.5, 0.5] {
+                    painter.line_segment([point(-0.5, i), point(0.5, -i)], Stroke::new(1., ink));
+                }
+            }
             "plant" | "floor-lamp" | "coffee-table" => {
                 let corners = (0..32)
                     .map(|index| {
@@ -1233,16 +1697,17 @@ fn draw_furniture(
         painter.circle(knob, 4., PAPER, Stroke::new(1.4, ACCENT));
         outline(-0.52, -0.52, 0.52, 0.52, Color32::TRANSPARENT, 1.6);
         if item.tilted() {
-            return;
+            return None;
         }
         for (x, y) in [(-0.52, -0.52), (-0.52, 0.52), (0.52, 0.52), (0.52, -0.52)] {
             painter.circle(point(x, y), 3.2, PAPER, Stroke::new(1.2, ACCENT));
         }
     }
+    stair_tag
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum DimensionSide {
+pub(crate) enum DimensionSide {
     Bottom,
     Left,
     Right,
@@ -1250,14 +1715,14 @@ enum DimensionSide {
 
 impl DimensionSide {
     // Coordinates along the dimension line and outward from the plan.
-    fn local(self, p: Point) -> (f64, f64) {
+    pub(crate) fn local(self, p: Point) -> (f64, f64) {
         match self {
             Self::Bottom => (p.x, p.y),
             Self::Left => (p.y, -p.x),
             Self::Right => (p.y, p.x),
         }
     }
-    fn world(self, along: f64, out: f64) -> Point {
+    pub(crate) fn world(self, along: f64, out: f64) -> Point {
         match self {
             Self::Bottom => Point::new(along, out),
             Self::Left => Point::new(-out, along),
@@ -1266,7 +1731,7 @@ impl DimensionSide {
     }
 }
 
-fn exterior_spans(rooms: &[RoomFace], side: DimensionSide) -> Vec<(f64, f64, f64)> {
+pub(crate) fn exterior_spans(rooms: &[RoomFace], side: DimensionSide) -> Vec<(f64, f64, f64)> {
     let mut spans = Vec::new();
     for room in rooms {
         for (a, b) in room.polygon.iter().zip(room.polygon.iter().cycle().skip(1)) {
@@ -1458,6 +1923,151 @@ fn dimension_line(
 mod gesture_tests {
     use super::*;
     #[test]
+    fn clicking_stair_labels_goes_up_and_back_to_the_same_flight() {
+        let catalog = Catalog::default();
+        let mut editor = Editor::new(crate::samples::linden(&catalog));
+        let flight = editor
+            .project
+            .furniture
+            .iter()
+            .find(|f| f.asset == crate::building::STAIRS)
+            .unwrap()
+            .id;
+        let ctx = egui::Context::default();
+        crate::ui::configure(&ctx);
+        let frame = |editor: &mut Editor, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900., 700.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| draw(ui, editor, &catalog));
+                },
+            )
+        };
+        for (label, level) in [("UP", 1), ("DN", 0)] {
+            let pos = frame(&mut editor, vec![])
+                .shapes
+                .into_iter()
+                .find_map(|s| match s.shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .expect("visible stair label");
+            frame(&mut editor, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(
+                    &mut editor,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+            assert_eq!(editor.project.active, level, "{label}");
+            assert!(!editor.dirty());
+        }
+        assert_eq!(editor.selected, [Selection::Furniture(flight)]);
+    }
+
+    #[test]
+    fn room_labels_find_open_space_and_a_late_rug_does_not_cover_a_chair() {
+        let mut p = Project::default();
+        p.add_room(Point::new(-3., -3.), Point::new(3., 3.));
+        let catalog = Catalog::default();
+        let chair = piece(catalog.get("chair").unwrap(), 10, Point::default(), 0.);
+        let rug = piece(catalog.get("rug").unwrap(), 11, Point::default(), 0.);
+        p.furniture.extend([chair, rug]);
+        let rooms = p.faces();
+        let view = View {
+            rect: Rect::EVERYTHING,
+            camera: PlanCamera::default(),
+        };
+        let at = label_centre(
+            &rooms[0],
+            Point::new(1.0, 0.3),
+            &p.furniture.iter().map(bounds_2d).collect::<Vec<_>>(),
+        );
+        assert_eq!(selection_at(&p, &rooms, at, view), Some(Selection::Room(0)));
+        assert_eq!(
+            selection_at(&p, &rooms, Point::default(), view),
+            Some(Selection::Furniture(10))
+        );
+        assert_eq!(plan_order(&p).last().unwrap().id, 10);
+    }
+
+    #[test]
+    fn tracing_an_empty_floor_snaps_the_preview_and_result_to_lower_wall_centres() {
+        let mut p = Project::default();
+        p.add_room(Point::new(0.123, 0.22), Point::new(5.237, 4.52));
+        let corners = [p.walls[0].a, p.walls[2].a];
+        p.add_level(crate::model::NewLevel::Empty).unwrap();
+        let mut e = Editor::new(p);
+        e.set_tool(Tool::Room);
+        let view = View {
+            rect: Rect::EVERYTHING,
+            camera: PlanCamera::default(),
+        };
+        let cursor = corners[0] + Point::new(0.02, 0.01);
+        assert_eq!(snap_point(&e, cursor, view, true), corners[0]);
+        assert_eq!(snap_point(&e, cursor, view, false), cursor);
+        let (outline, [a, b]) = room_outline(&e, corners[0], corners[1], true).unwrap();
+        assert!(((b - a).x - 5.114).abs() < 1e-6);
+        assert!(e.project.add_outline(outline));
+        assert_eq!(e.project.walls, e.project.level(0).walls);
+        assert_eq!(
+            e.project.faces()[0].area(),
+            e.project.level(0).faces()[0].area()
+        );
+        e.project.walls.clear();
+        e.show_below = false;
+        assert_eq!(snap_point(&e, cursor, view, true), grid_point(cursor));
+    }
+    #[test]
+    fn library_window_cuts_wall_and_moves_with_it_after_reopen() {
+        let mut catalog = Catalog::default();
+        let item = &mut catalog.items[0];
+        item.id = "scopia:214".to_owned();
+        item.room = "Windows".into();
+        item.width = 1.2;
+        item.height = 1.1;
+        let mut editor = Editor::new(Project::default());
+        let wall = editor
+            .project
+            .add_wall(Point::new(0., 0.), Point::new(5., 0.))
+            .unwrap();
+        insert_furniture(&mut editor, item, Point::new(2., 0.06), true);
+        assert_eq!(editor.project.openings.len(), 1);
+        assert!(editor.project.furniture.is_empty());
+        assert_eq!(editor.project.openings[0].wall, wall);
+        let id = editor.project.openings[0].id;
+        assert_eq!(editor.selected, vec![Selection::Opening(id)]);
+        let saved = Project::from_json_bytes(&editor.project.to_json_bytes().unwrap()).unwrap();
+        assert_eq!(saved.asset_ids().next(), Some("scopia:214"));
+        assert_eq!(saved, editor.project);
+        editor.select(Some(Selection::Wall(wall)));
+        editor.nudge(Point::new(0., 1.));
+        let sections = crate::scene::wall_sections(5., 2.7, 0., 0., &[&editor.project.openings[0]]);
+        assert!(
+            !sections
+                .iter()
+                .any(|[x1, x2, y1, y2]| *x1 < 2. && *x2 > 2. && *y1 < 1. && *y2 > 1.)
+        );
+        editor.undo();
+        assert_eq!(editor.project, saved);
+        insert_furniture(&mut editor, item, Point::new(2., 0.01), true);
+        assert_eq!(editor.project, saved, "overlap is rejected");
+        editor.undo();
+        assert!(editor.project.openings.is_empty());
+    }
+
+    #[test]
     fn marquee_enclosing_the_bedroom_picks_the_room_and_dimensions_use_clear_spans() {
         let project = Project::demo();
         let rooms = project.faces();
@@ -1511,9 +2121,11 @@ mod gesture_tests {
         let mut p = Project::default();
         p.add_room(Point::new(-3., -2.), Point::new(3., 2.));
         for x in [-1., 1.] {
+            let id = p.next_id();
             p.furniture.push(Furniture {
+                stairs: None,
                 finishes: Default::default(),
-                id: p.next_id(),
+                id,
                 asset: "chair".into(),
                 name: "Chair".into(),
                 position: Point::new(x, 0.),
@@ -1531,10 +2143,7 @@ mod gesture_tests {
         editor.camera.center = Point::default();
         editor.camera.scale = 50.;
         editor.fit_plan = false;
-        let catalog = Catalog {
-            items: Vec::new(),
-            generation: 0,
-        };
+        let catalog = Catalog::from_items(vec![]);
         let ctx = egui::Context::default();
         crate::ui::configure(&ctx);
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(800., 600.));
@@ -1573,6 +2182,19 @@ mod gesture_tests {
         let pos = egui::pos2;
         gesture(&mut editor, pos(350., 300.), pos(350., 300.));
         assert_eq!(editor.selected, [Selection::Furniture(5)]);
+        // Comparing finishes must never nudge the underlying plan.
+        editor.paint.open = true;
+        gesture(&mut editor, pos(350., 300.), pos(350., 330.));
+        assert_eq!(
+            editor.project.furniture[0].position,
+            p.furniture[0].position
+        );
+        assert!(editor.camera.center.y < -0.5);
+        assert!(!editor.dirty());
+        gesture(&mut editor, pos(450., 330.), pos(450., 330.));
+        assert_eq!(editor.selected, [Selection::Furniture(6)]);
+        editor.paint.open = false;
+        editor.camera.center = Point::default();
         gesture(&mut editor, pos(350., 300.), pos(350., 330.));
         assert!((editor.project.furniture[0].position.y - 0.6).abs() < 0.001);
         editor.undo();

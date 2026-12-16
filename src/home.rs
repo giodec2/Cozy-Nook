@@ -18,10 +18,13 @@ use crate::{
 pub struct HomeState {
     projects: Vec<ProjectSummary>,
     thumbs: HashMap<String, (u64, TextureHandle)>,
-    sample_thumb: Option<TextureHandle>,
+    sample_thumbs: [Option<TextureHandle>; 2],
     search: String,
     renders_count: usize,
     confirm_delete: Option<(String, String)>,
+    drafts: Vec<crate::recovery::Draft>,
+    versions: Option<Vec<std::path::PathBuf>>,
+    discard_draft: Option<std::path::PathBuf>,
     loaded: bool,
 }
 
@@ -30,9 +33,15 @@ impl HomeState {
         self.projects = storage::projects_dir()
             .map(|dir| storage::list_projects_in(&dir))
             .unwrap_or_default();
+        if self.projects.is_empty() {
+            self.search.clear();
+        }
         self.renders_count = storage::renders_dir()
             .map(|dir| storage::count_renders_in(&dir))
             .unwrap_or(0);
+        self.drafts = storage::recovery_dir()
+            .map(|dir| crate::recovery::list(&dir))
+            .unwrap_or_default();
         self.loaded = true;
     }
 
@@ -67,16 +76,26 @@ impl HomeState {
         self.thumbs.get(id).map(|(_, h)| h.id())
     }
 
-    fn sample_texture(&mut self, ctx: &egui::Context, editor: &Editor) -> egui::TextureId {
-        self.sample_thumb
+    fn sample_texture(&mut self, ctx: &egui::Context, index: usize) -> egui::TextureId {
+        self.sample_thumbs[index]
             .get_or_insert_with(|| {
-                let png = storage::render_plan_thumbnail(&editor.sample);
-                let rgba = image::load_from_memory(&png)
-                    .expect("sample thumbnail")
-                    .to_rgba8();
-                let size = [rgba.width() as usize, rgba.height() as usize];
-                let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                ctx.load_texture("sample_home_thumb", color, egui::TextureOptions::LINEAR)
+                let bytes = if index == 0 {
+                    include_bytes!("../assets/starters/elm.jpg").as_slice()
+                } else {
+                    include_bytes!("../assets/starters/linden.jpg").as_slice()
+                };
+                let img = image::load_from_memory(bytes)
+                    .expect("bundled cover")
+                    .to_rgb8();
+                let pixels = egui::ColorImage::from_rgb(
+                    [img.width() as usize, img.height() as usize],
+                    img.as_raw(),
+                );
+                ctx.load_texture(
+                    format!("starter-{index}"),
+                    pixels,
+                    egui::TextureOptions::LINEAR,
+                )
             })
             .id()
     }
@@ -87,6 +106,7 @@ pub(crate) fn draw(
     editor: &mut Editor,
     catalog: &mut Catalog,
     state: &mut HomeState,
+    photo: &crate::photo::PhotoJob,
 ) {
     if !state.loaded || editor.library_dirty {
         state.refresh();
@@ -135,7 +155,7 @@ pub(crate) fn draw(
                     }
                     ui.add_space(4.0);
                     if ui
-                        .add(Button::new("Import…").min_size(vec2(84.0, 34.0)))
+                        .add(Button::new("Import project…").min_size(vec2(84.0, 34.0)))
                         .on_hover_text("Import a .nook plan or a .nookbundle shareable archive")
                         .clicked()
                     {
@@ -144,21 +164,16 @@ pub(crate) fn draw(
                     let renders_label = if state.renders_count > 0 {
                         format!("Renders ({})", state.renders_count)
                     } else {
-                        "Renders folder".into()
+                        "Renders".into()
                     };
                     if ui
                         .add(Button::new(renders_label).min_size(vec2(100.0, 34.0)))
-                        .on_hover_text("Open the folder where high-quality photo renders are saved")
+                        .on_hover_text("Browse saved renders")
                         .clicked()
                     {
-                        match storage::renders_dir().and_then(|d| {
-                            let _ = fs::create_dir_all(&d);
-                            storage::open_path(&d)
-                        }) {
-                            Ok(()) => {}
-                            Err(e) => editor.notify(e, true),
-                        }
+                        editor.gallery.open();
                     }
+                    editor.mcp.button(ui);
                 });
             });
         });
@@ -173,7 +188,14 @@ pub(crate) fn draw(
         )
         .show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
-                if let Some((message, error, _)) = editor
+                if photo.busy() {
+                    if let Ok(progress) = photo.progress.lock() {
+                        progress.draw(ui);
+                    }
+                    if ui.small_button("Cancel render").clicked() {
+                        photo.cancel();
+                    }
+                } else if let Some((message, error, _)) = editor
                     .status
                     .as_ref()
                     .filter(|(_, error, at)| *error || at.elapsed() < Duration::from_secs(8))
@@ -186,7 +208,7 @@ pub(crate) fn draw(
                 } else {
                     let count = state.projects.len();
                     let label = match count {
-                        0 => "All plans save locally on your computer — no account or subscription needed.".into(),
+                        0 => "Drop a plan, image or model here. Projects and renders stay on this computer.".into(),
                         1 => "1 saved project · Stored locally on your device".into(),
                         n => format!("{n} saved projects · Stored locally on your device"),
                     };
@@ -196,14 +218,18 @@ pub(crate) fn draw(
         });
 
     egui::CentralPanel::default()
-        .frame(Frame::new().fill(PAPER).inner_margin(Margin::symmetric(36, 28)))
+        .frame(
+            Frame::new()
+                .fill(PAPER)
+                .inner_margin(Margin::symmetric(36, 24)),
+        )
         .show(ctx, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("home_gallery_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     let avail = ui.available_width();
-                    let max_content = avail.min(1240.0);
+                    let max_content = (avail - 16.).min(1140.0);
                     let side_pad = ((avail - max_content) * 0.5).max(0.0);
                     ui.horizontal(|ui| {
                         ui.add_space(side_pad);
@@ -215,6 +241,61 @@ pub(crate) fn draw(
                 });
         });
 
+    if let Some(path) = state.discard_draft.clone() {
+        egui::Modal::new(egui::Id::new("discard_draft")).show(ctx, |ui| {
+            ui.heading("Discard recovery copy?");
+            ui.label("Your last saved project will stay in Projects.");
+            ui.horizontal(|ui| {
+                if ui.button("Keep").clicked() {
+                    state.discard_draft = None;
+                }
+                if ui.button(RichText::new("Discard").color(ERROR)).clicked() {
+                    if let Err(e) = fs::remove_file(path) {
+                        editor.notify(e.to_string(), true);
+                    }
+                    state.discard_draft = None;
+                    editor.library_dirty = true;
+                }
+            });
+        });
+    }
+    if let Some(paths) = &state.versions {
+        let response = egui::Modal::new(egui::Id::new("project_versions")).show(ctx, |ui| {
+            ui.set_width(390.);
+            ui.label(RichText::new("Previous versions").font(FontId::new(28., serif())));
+            ui.label("Open a copy to keep the current project intact.");
+            ui.separator();
+            if paths.is_empty() {
+                ui.label("Save a change to create the first backup.");
+            }
+            for (i, path) in paths.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(format!(
+                        "{}  ·  {}",
+                        if i == 0 {
+                            "Latest backup".into()
+                        } else {
+                            format!("Backup {}", i + 1)
+                        },
+                        storage::format_relative_time(storage::file_mtime(path))
+                    ));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Open copy").clicked() {
+                            editor.open_plan_copy(path, Some("previous version"));
+                            ui.close();
+                        }
+                    });
+                });
+            }
+            ui.separator();
+            if ui.button("Close").clicked() {
+                ui.close();
+            }
+        });
+        if response.should_close() || editor.screen == crate::editor::Screen::Editor {
+            state.versions = None;
+        }
+    }
     if let Some((del_id, del_name)) = state.confirm_delete.clone() {
         egui::Modal::new(egui::Id::new("confirm_delete_project")).show(ctx, |ui| {
             ui.label(RichText::new("Delete project?").font(FontId::new(26.0, serif())));
@@ -261,14 +342,63 @@ fn gallery_contents(
 ) {
     let spacing = 18.0_f32;
     let cols = ((max_width + spacing) / 300.0).floor().clamp(1.0, 4.0) as usize;
-    let card_width = ((max_width - spacing * (cols.saturating_sub(1)) as f32) / cols as f32)
-        .clamp(220.0, 360.0);
+    let card_width =
+        ((max_width - spacing * (cols.saturating_sub(1)) as f32) / cols as f32).clamp(220.0, 360.0);
 
+    for draft in &state.drafts {
+        Frame::new()
+            .fill(TINT)
+            .corner_radius(10)
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_width((card_width + spacing) * cols as f32 - spacing - 28.);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("UNSAVED CHANGES")
+                                .strong()
+                                .size(11.)
+                                .color(ACCENT),
+                        );
+                        ui.add_sized(
+                            [max_width.min(480.) - 40., 22.],
+                            egui::Label::new(format!(
+                                "{} · {}",
+                                draft.name,
+                                storage::format_relative_time(draft.saved)
+                            ))
+                            .truncate(),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Recover copy").clicked() {
+                            editor.open_plan_copy(&draft.path, Some("recovered"));
+                            if editor.screen == crate::editor::Screen::Editor
+                                && editor.local_id.is_some()
+                                && let Err(e) = fs::remove_file(&draft.path)
+                            {
+                                editor.notify(
+                                    format!("Recovered. Could not clear the backup. {e}"),
+                                    true,
+                                );
+                            }
+                        }
+                        if ui.button("Discard…").clicked() {
+                            state.discard_draft = Some(draft.path.clone());
+                        }
+                    });
+                });
+            });
+        ui.add_space(12.);
+    }
     if !state.projects.is_empty() {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Your projects").font(FontId::new(38.0, serif())));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if state.projects.len() >= 4 {
+                if state.projects.len() >= 4 || !state.search.is_empty() {
+                    if !state.search.is_empty() && ui.small_button("Clear").clicked() {
+                        state.search.clear();
+                    }
                     ui.add(
                         egui::TextEdit::singleline(&mut state.search)
                             .desired_width(210.0)
@@ -300,10 +430,25 @@ fn gallery_contents(
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = spacing;
                     for summary in row {
-                        let thumb = state.load_thumbnail(ctx, summary);
+                        let visible = ui.is_rect_visible(Rect::from_min_size(
+                            ui.next_widget_position(),
+                            vec2(card_width, card_width + 100.),
+                        ));
+                        let thumb = if visible {
+                            state.load_thumbnail(ctx, summary)
+                        } else {
+                            None
+                        };
                         match project_card(ui, summary, thumb, card_width) {
                             CardAction::None => {}
                             CardAction::Open => open_id = Some(summary.meta.id.clone()),
+                            CardAction::Versions => match storage::projects_dir() {
+                                Ok(root) => {
+                                    state.versions =
+                                        Some(storage::version_paths(&root.join(&summary.meta.id)))
+                                }
+                                Err(e) => editor.notify(e, true),
+                            },
                             CardAction::Duplicate => duplicate_id = Some(summary.meta.id.clone()),
                             CardAction::ExportBundle => {
                                 export_bundle_id = Some(summary.meta.id.clone())
@@ -345,108 +490,74 @@ fn gallery_contents(
         ui.add_space(16.0);
         ui.separator();
         ui.add_space(16.0);
-        ui.label(
-            RichText::new("START SOMETHING NEW")
-                .size(11.0)
-                .strong()
-                .color(MUTED),
-        );
-        ui.add_space(10.0);
-    } else {
-        ui.label(RichText::new("Welcome to Cozy Nook").font(FontId::new(42.0, serif())));
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(
-                "Draw floor plans to scale, furnish in 3D, customize materials and lighting, and render photorealistic stills locally.",
-            )
-            .size(15.0)
-            .color(MUTED),
-        );
-        ui.add_space(22.0);
     }
-
-    let sample_tex = state.sample_texture(ctx, editor);
-    ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
-        ui.spacing_mut().item_spacing = vec2(spacing, spacing);
-        if starter_card(
-            ui,
-            "New blank project",
-            "Start with an empty canvas and draw your own rooms from scratch.",
-            None,
-            card_width,
-        ) {
+    let pair = (max_width - spacing) * 0.5;
+    let compact = ctx.content_rect().height() < 750.;
+    let photos = if compact {
+        180.
+    } else {
+        ((ctx.content_rect().height() - 504.) * 0.87)
+            .max(236.)
+            .min(pair * 0.65)
+    };
+    ui.label(RichText::new("Start a project").font(FontId::new(39., serif())));
+    ui.add_space(5.);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = spacing;
+        if start_button(ui, pair, false) {
             editor.perform(Action::New, Some(catalog));
         }
-        if starter_card(
+        if start_button(ui, pair, true) {
+            crate::blueprint::import(editor);
+        }
+    });
+    ui.add_space(if compact { 6. } else { 24. });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Explore a sample").font(FontId::new(32., serif())));
+        ui.add_space(12.);
+        ui.label(
+            RichText::new("Open a copy and make it your own.")
+                .size(14.)
+                .color(MUTED),
+        );
+    });
+    ui.add_space(5.);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = spacing;
+        if sample_card(
             ui,
-            "The Elm Apartment (Sample)",
-            "Explore a furnished two-room apartment with working lamp lighting.",
-            Some(sample_tex),
-            card_width,
+            state.sample_texture(ctx, 0),
+            pair,
+            photos,
+            "The Elm Apartment",
+            "Single floor   ·   Furniture, surfaces and lighting",
         ) {
             editor.perform(Action::Example, Some(catalog));
+        }
+        if sample_card(
+            ui,
+            state.sample_texture(ctx, 1),
+            pair,
+            photos,
+            "Linden House",
+            "Two floors   ·   Stairs, roof, garden and pool",
+        ) {
+            editor.perform(Action::House, Some(catalog));
         }
     });
     ui.add_space(24.0);
 }
 
 fn export_saved_project(id: &str, bundle: bool, editor: &mut Editor) {
-    let loaded = storage::projects_dir()
-        .and_then(|dir| Ok((dir.clone(), storage::load_local_project_in(&dir, id)?)));
-    let Ok((dir, project)) = loaded else {
+    let loaded = storage::projects_dir().and_then(|dir| storage::load_local_project_in(&dir, id));
+    let Ok(project) = loaded else {
         editor.notify("Could not load project for export", true);
         return;
     };
     if bundle {
-        let default_name = format!(
-            "{}.nookbundle",
-            storage::sanitize_filename(&project.name, "My floor plan")
-        );
-        let Some(dest) = rfd::FileDialog::new()
-            .add_filter("Cozy Nook bundle", &["nookbundle"])
-            .set_file_name(&default_name)
-            .save_file()
-            .map(|p| {
-                if p.extension().is_none() {
-                    p.with_extension("nookbundle")
-                } else {
-                    p
-                }
-            })
-        else {
-            return;
-        };
-        let preview = fs::read(dir.join(id).join("preview.png")).ok();
-        let res = storage::libraries_dir().and_then(|libs| {
-            crate::bundle::export_bundle(&project, &libs, preview.as_deref(), &dest)
-        });
-        match res {
-            Ok(report) => editor.notify(
-                format!(
-                    "Exported bundle ({} custom assets included)",
-                    report.embedded_count
-                ),
-                false,
-            ),
-            Err(e) => editor.notify(e, true),
-        }
+        editor.share_project(project, Some(id));
     } else {
-        let default_name = format!(
-            "{}.nook",
-            storage::sanitize_filename(&project.name, "My floor plan")
-        );
-        let Some(dest) = rfd::FileDialog::new()
-            .add_filter("Cozy Nook plan", &["nook"])
-            .set_file_name(&default_name)
-            .save_file()
-            .map(|p| {
-                if p.extension().is_none() {
-                    p.with_extension("nook")
-                } else {
-                    p
-                }
-            })
-        else {
+        let Some(dest) = editor.export_destination(&project.name, "Cozy Nook plan", "nook") else {
             return;
         };
         match project.save(&dest) {
@@ -460,6 +571,7 @@ enum CardAction {
     None,
     Open,
     Duplicate,
+    Versions,
     ExportBundle,
     ExportNook,
     Delete,
@@ -505,12 +617,7 @@ fn project_card(
                     );
                 }
                 if img_resp.hovered() {
-                    painter.rect_stroke(
-                        img_rect,
-                        8,
-                        Stroke::new(2.0, ACCENT),
-                        StrokeKind::Inside,
-                    );
+                    painter.rect_stroke(img_rect, 8, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
                 }
                 if img_resp
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -542,9 +649,13 @@ fn project_card(
                         action = CardAction::Open;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.menu_button("⋯", |ui| {
+                        ui.menu_button("…", |ui| {
                             if ui.button("Open").clicked() {
                                 action = CardAction::Open;
+                                ui.close();
+                            }
+                            if ui.button("Previous versions…").clicked() {
+                                action = CardAction::Versions;
                                 ui.close();
                             }
                             if ui.button("Duplicate").clicked() {
@@ -552,7 +663,10 @@ fn project_card(
                                 ui.close();
                             }
                             ui.separator();
-                            if ui.button("Export shareable bundle (.nookbundle)…").clicked() {
+                            if ui
+                                .button("Export shareable bundle (.nookbundle)…")
+                                .clicked()
+                            {
                                 action = CardAction::ExportBundle;
                                 ui.close();
                             }
@@ -591,79 +705,210 @@ fn project_card(
     action
 }
 
-fn starter_card(
+fn start_button(ui: &mut Ui, width: f32, trace: bool) -> bool {
+    let (r, response) = ui.allocate_exact_size(vec2(width, 86.), Sense::click());
+    let accent = if trace {
+        Color32::from_rgb(63, 103, 127)
+    } else {
+        ACCENT
+    };
+    let painter = ui.painter();
+    painter.rect(
+        r,
+        12,
+        WHITE,
+        Stroke::new(1.0, if response.hovered() { accent } else { BORDER }),
+        StrokeKind::Inside,
+    );
+    let dot = Rect::from_center_size(r.left_center() + vec2(43., 0.), vec2(48., 48.));
+    painter.rect_filled(
+        dot,
+        12,
+        if trace {
+            Color32::from_rgb(229, 240, 244)
+        } else {
+            TINT
+        },
+    );
+    let centre = dot.center();
+    if trace {
+        let rect = dot.shrink(12.);
+        painter.rect_stroke(rect, 3, Stroke::new(1.8, accent), StrokeKind::Inside);
+        painter.add(egui::Shape::line(
+            vec![
+                rect.left_bottom() - vec2(-1., 7.),
+                centre - vec2(5., 2.),
+                centre + vec2(1., 4.),
+                centre + vec2(5., 1.),
+                rect.right_bottom() - vec2(1., 5.),
+            ],
+            Stroke::new(1.7, accent),
+        ));
+        painter.circle_filled(centre + vec2(4., -5.), 2.5, accent);
+    } else {
+        for d in [vec2(11., 0.), vec2(0., 11.)] {
+            painter.line_segment([centre - d, centre + d], Stroke::new(2., accent));
+        }
+    }
+    let at = r.left_center() + vec2(84., 0.);
+    let (name, subtitle) = if trace {
+        (
+            "Trace a floor plan",
+            "Scale a PNG or JPEG and trace its walls",
+        )
+    } else {
+        ("Draw a new plan", "Start with a blank grid and a room tool")
+    };
+    painter.text(
+        at - vec2(0., 11.),
+        Align2::LEFT_CENTER,
+        name,
+        FontId::proportional(17.),
+        INK,
+    );
+    painter.text(
+        at + vec2(0., 13.),
+        Align2::LEFT_CENTER,
+        subtitle,
+        FontId::proportional(13.),
+        MUTED,
+    );
+    painter.text(
+        r.right_center() - vec2(22., 0.),
+        Align2::CENTER_CENTER,
+        "›",
+        FontId::proportional(26.),
+        accent,
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+fn sample_card(
     ui: &mut Ui,
-    title: &str,
-    subtitle: &str,
-    thumb: Option<egui::TextureId>,
+    tex: egui::TextureId,
     width: f32,
+    height: f32,
+    name: &str,
+    details: &str,
 ) -> bool {
-    let mut clicked = false;
-    let inner_w = (width - 16.0).max(120.0);
-    let img_height = (inner_w * 0.625).round();
-    let frame = Frame::new()
-        .fill(WHITE)
-        .corner_radius(CornerRadius::same(12))
-        .stroke(Stroke::new(1.0, BORDER))
-        .inner_margin(Margin::same(8));
-    frame.show(ui, |ui| {
-        ui.vertical(|ui| {
-            ui.set_width(inner_w);
-            ui.set_max_width(inner_w);
-            let (img_rect, resp) =
-                ui.allocate_exact_size(vec2(inner_w, img_height), Sense::click());
-            let painter = ui.painter();
-            if let Some(tex) = thumb {
-                painter.rect_filled(img_rect, 8, SAND);
-                painter.image(
-                    tex,
-                    img_rect,
-                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            } else {
-                painter.rect_filled(img_rect, 8, TINT);
-                let center = img_rect.center();
-                let stroke = Stroke::new(2.2, ACCENT);
-                painter.line_segment(
-                    [center - vec2(18.0, 0.0), center + vec2(18.0, 0.0)],
-                    stroke,
-                );
-                painter.line_segment(
-                    [center - vec2(0.0, 18.0), center + vec2(0.0, 18.0)],
-                    stroke,
-                );
-            }
-            if resp.hovered() {
-                painter.rect_stroke(img_rect, 8, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
-            }
-            if resp
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
-                clicked = true;
-            }
-            ui.add_space(8.0);
-            ui.allocate_ui_with_layout(
-                vec2(inner_w, 56.0),
-                Layout::top_down(Align::LEFT),
-                |ui| {
-                    ui.set_max_width(inner_w);
-                    if ui
-                        .add(
-                            egui::Label::new(RichText::new(title).size(15.0).strong().color(INK))
-                                .sense(Sense::click()),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        clicked = true;
-                    }
-                    ui.add_space(2.0);
-                    ui.label(RichText::new(subtitle).size(12.0).color(MUTED));
-                },
-            );
-        });
-    });
-    clicked
+    let (r, response) = ui.allocate_exact_size(vec2(width, height + 76.), Sense::click());
+    let painter = ui.painter();
+    painter.rect(
+        r,
+        14,
+        WHITE,
+        Stroke::new(
+            if response.hovered() { 1.7 } else { 1. },
+            if response.hovered() { ACCENT } else { BORDER },
+        ),
+        StrokeKind::Inside,
+    );
+    let image = Rect::from_min_size(r.min + vec2(7., 7.), vec2(width - 14., height - 7.));
+    let aspect = image.width() / image.height();
+    let uv = Rect::from_center_size(
+        egui::pos2(0.5, 0.5),
+        vec2((aspect / 1.5).min(1.), (1.5 / aspect).min(1.)),
+    );
+    egui::Image::new((tex, image.size()))
+        .uv(uv)
+        .corner_radius(10)
+        .paint_at(ui, image);
+    let at = r.left_bottom() + vec2(19., -48.);
+    painter.text(
+        at,
+        Align2::LEFT_CENTER,
+        name,
+        FontId::new(27., serif()),
+        INK,
+    );
+    painter.text(
+        at + vec2(0., 26.),
+        Align2::LEFT_CENTER,
+        details,
+        FontId::proportional(13.),
+        MUTED,
+    );
+    painter.text(
+        r.right_bottom() - vec2(20., 39.),
+        Align2::RIGHT_CENTER,
+        "Open  ›",
+        FontId::proportional(15.),
+        ACCENT,
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Open an editable copy")
+        .clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn filter_can_be_cleared_even_after_the_fourth_project_is_deleted() {
+        let ctx = egui::Context::default();
+        crate::ui::configure(&ctx);
+        let mut editor = Editor::default();
+        editor.library_dirty = false;
+        editor.screen = crate::editor::Screen::Home;
+        let mut state = HomeState {
+            loaded: true,
+            search: "no results".into(),
+            projects: (0..3)
+                .map(|id| ProjectSummary {
+                    meta: storage::ProjectMeta {
+                        id: id.to_string(),
+                        name: format!("Home {id}"),
+                        rooms: 1,
+                        area_m2: 20.,
+                        furniture: 0,
+                        updated_unix: 1,
+                    },
+                    preview_mtime: 0,
+                    preview_path: Default::default(),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut catalog = Catalog::from_items(vec![]);
+        let photo = crate::photo::PhotoJob::default();
+        let mut frame = |state: &mut HomeState, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960., 620.))),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                draw(ctx, &mut editor, &mut catalog, state, &photo)
+            })
+        };
+        frame(&mut state, vec![]);
+        let out = frame(&mut state, vec![]);
+        let pos = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Clear" => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .expect("visible way to clear the filter");
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(
+            &mut state,
+            vec![egui::Event::PointerMoved(pos), button(true)],
+        );
+        frame(&mut state, vec![button(false)]);
+        assert!(state.search.is_empty());
+    }
 }

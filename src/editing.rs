@@ -1,6 +1,6 @@
 //! Geometry edits are evaluated against the document at pointer-down. Preview and commit use the same result.
 use crate::editor::Selection;
-use crate::model::{Point, Project, RoomFace, Wall};
+use crate::model::{Point, Project, RoomFace, Storey, Wall};
 
 const EPS: f64 = 1e-5;
 
@@ -26,7 +26,7 @@ pub fn opening_on_boundary(wall: &Wall, offset: f64, room: &RoomFace) -> bool {
 
 // A host can span several rooms. Split only the portions involved in a room edit,
 // keeping openings on their original physical wall segment.
-fn split_wall(project: &mut Project, index: usize, point: Point) -> Result<Option<u64>, String> {
+fn split_wall(project: &mut Storey, index: usize, point: Point) -> Result<Option<u64>, String> {
     let wall = &project.walls[index];
     if !interior_of(wall, point) {
         return Ok(None);
@@ -59,7 +59,7 @@ fn split_wall(project: &mut Project, index: usize, point: Point) -> Result<Optio
 }
 
 pub fn members(
-    project: &mut Project,
+    project: &mut Storey,
     rooms: &[RoomFace],
     selection: &[Selection],
     preserve_neighbors: bool,
@@ -113,7 +113,7 @@ pub struct RoomMove {
 
 impl RoomMove {
     pub fn prepare(
-        project: &mut Project,
+        project: &mut Storey,
         rooms: &[RoomFace],
         selection: &[Selection],
         ids: &mut Vec<Selection>,
@@ -259,7 +259,7 @@ impl RoomMove {
 
 // A partially shared edge is split only where it actually meets its counterpart.
 // Retain the removed segment when the two newly adjoining rooms have painted faces.
-fn weld_boundaries(project: &mut Project, ids: &[Selection]) -> Result<Vec<(u64, Wall)>, String> {
+fn weld_boundaries(project: &mut Storey, ids: &[Selection]) -> Result<Vec<(u64, Wall)>, String> {
     let mut moving: std::collections::HashSet<_> = project
         .walls
         .iter()
@@ -389,7 +389,7 @@ pub fn rotate(p: Point, angle: f64) -> Point {
     Point::new(cos * p.x - sin * p.y, sin * p.x + cos * p.y)
 }
 
-pub fn reshape(project: &mut Project, changes: &[(Wall, Point, Point)]) -> Result<(), String> {
+pub fn reshape(project: &mut Storey, changes: &[(Wall, Point, Point)]) -> Result<(), String> {
     if changes.is_empty() {
         return Ok(());
     }
@@ -468,7 +468,7 @@ pub fn reshape(project: &mut Project, changes: &[(Wall, Point, Point)]) -> Resul
 
 fn slide_openings(
     base: &Project,
-    result: &mut Project,
+    result: &mut Storey,
     ids: &[Selection],
     shift: Point,
 ) -> Result<(), String> {
@@ -710,7 +710,7 @@ pub fn moved(
 }
 
 pub fn resize_room(
-    project: &mut Project,
+    project: &mut Storey,
     rooms: &[RoomFace],
     index: usize,
     desired: Point,
@@ -761,7 +761,7 @@ pub fn resize_room(
 }
 
 pub fn remove(
-    project: &mut Project,
+    project: &mut Storey,
     rooms: &[RoomFace],
     selection: &[Selection],
 ) -> Result<(), String> {
@@ -784,7 +784,7 @@ pub fn remove(
 }
 
 pub fn paste(
-    project: &mut Project,
+    project: &mut Storey,
     source: &Project,
     rooms: &[RoomFace],
     selection: &[Selection],
@@ -895,6 +895,7 @@ mod tests {
         let mut p = Project::default();
         p.add_room(Point::new(0., 0.), Point::new(4., 3.));
         p.openings.push(Opening {
+            model: None,
             finishes: Default::default(),
             id: 5,
             wall: 1,
@@ -913,8 +914,9 @@ mod tests {
     fn drag_wall_stretches_neighbors_preserves_t_joint_and_opening() {
         let mut p = room_plan();
         let top = p.walls[0].a.y;
+        let bottom = p.walls[2].a.y;
         let divider = p
-            .add_wall(Point::new(2., top), Point::new(2., p.walls[2].a.y))
+            .add_wall(Point::new(2., top), Point::new(2., bottom))
             .unwrap();
         let changed = moved(
             &p,
@@ -938,6 +940,7 @@ mod tests {
         let mut p = room_plan();
         let color = [101, 150, 93];
         p.room_styles.push(RoomStyle {
+            finishes: Default::default(),
             anchor: Point::new(2., 1.5),
             name: "Kitchen".into(),
             floor: color,

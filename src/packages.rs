@@ -34,6 +34,7 @@ pub struct Piece {
     pub category: String,
     pub size: [f64; 3],
     pub creator: Option<String>,
+    packed_sha256: Option<String>,
     #[serde(default)]
     pub files: Vec<Source>,
 }
@@ -105,7 +106,31 @@ impl Piece {
     fn glb(&self, dir: &Path) -> PathBuf {
         dir.join(format!("{}.glb", self.key()))
     }
-    fn metadata(&self, pack: &Pack) -> CatalogItem {
+    // Once the individual source files are assembled their original hashes
+    // no longer cover the GLB that a collaborator actually receives.
+    pub fn packed_digest(&self) -> Result<&str> {
+        self.packed_sha256
+            .as_deref()
+            .or_else(|| {
+                self.files
+                    .first()
+                    .filter(|f| f.path.ends_with(".glb"))
+                    .map(|f| f.sha256.as_str())
+            })
+            .ok_or_else(|| format!("No assembled model digest for {}.", self.name))
+    }
+
+    pub fn verify(&self, bytes: &[u8]) -> Result<()> {
+        if format!("{:x}", Sha256::digest(bytes)) != self.packed_digest()? {
+            return Err(format!(
+                "The file for {} does not match the catalogue. Restore the model and retry.",
+                self.name
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn metadata(&self, pack: &Pack) -> CatalogItem {
         let [width, depth, height] = self.size;
         CatalogItem {
             id: self.id.clone(),
@@ -420,9 +445,7 @@ pub fn install(
         let mut needed = Vec::new();
         for piece in pieces {
             transfer.check()?;
-            if !read_limited(&piece.glb(&dir), MAX_FILE)
-                .is_ok_and(|b| crate::glb::decode(&b, &piece.name).is_ok())
-            {
+            if !read_limited(&piece.glb(&dir), MAX_FILE).is_ok_and(|b| piece.verify(&b).is_ok()) {
                 needed.push(piece);
             }
         }
@@ -447,6 +470,7 @@ pub fn install(
                     .ok_or("No model file in this pack.")?
                     .path,
             )?;
+            piece.verify(&bytes)?;
             crate::glb::decode(&bytes, &piece.name)?;
             transfer.check()?;
             atomic_file(&dir, &piece.glb(&dir), &bytes)?;
@@ -509,7 +533,10 @@ pub fn load_models(
         } else {
             for p in wanted {
                 let model = read_limited(&p.glb(&dir), MAX_FILE)
-                    .and_then(|b| crate::glb::decode(&b, &p.name))
+                    .and_then(|b| {
+                        p.verify(&b)?;
+                        crate::glb::decode(&b, &p.name)
+                    })
                     .map(|mut l| l.items.remove(0).model);
                 result.push((p.id.clone(), model));
             }
@@ -706,5 +733,46 @@ mod tests {
         }
         assert_eq!(reopened.items.len(), expected.len());
         assert_eq!(reopened.get("scopia:1").unwrap().model.len(), 0);
+
+        // A receiving machine without either package can reopen and re-share a
+        // multi-floor house containing a hosted window and a downloaded chair.
+        let mut plan = crate::model::Project::default();
+        plan.add_room(
+            crate::model::Point::new(-3., -3.),
+            crate::model::Point::new(3., 3.),
+        );
+        let window = reopened.get("scopia:224").unwrap();
+        let host = &plan.walls[0];
+        let opening = crate::model::Opening::propose(
+            &plan,
+            host.point_at(host.length() / 2.),
+            crate::model::OpeningKind::Window,
+            Some(window),
+            0.01,
+        )
+        .unwrap();
+        plan.openings.push(opening);
+        plan.add_level(crate::model::NewLevel::Shell).unwrap();
+        let chair = reopened.get("haven:modern_arm_chair_01").unwrap();
+        let piece = crate::plan::piece(chair, plan.next_id(), crate::model::Point::default(), 0.);
+        plan.furniture.push(piece);
+        let mut source = tmp.path().to_path_buf();
+        for _ in 0..2 {
+            let path = tmp.path().join("all-floors.nookbundle");
+            let report = crate::bundle::export_bundle(&plan, &source, None, &path).unwrap();
+            assert_eq!(report.embedded_count, 2);
+            source = source.join("receiver");
+            let opened = crate::bundle::import_bundle(&path, &source).unwrap();
+            assert_eq!(opened.project, plan);
+            let mut catalog = Catalog::default();
+            for library in Catalog::read_cached(&source).unwrap() {
+                catalog.install(library);
+            }
+            assert!(!catalog.get(&window.id).unwrap().model.is_empty());
+            assert!(catalog.get(&chair.id).is_some());
+            let mut models =
+                load_models(&source.join("packages"), &HashSet::from([chair.id.clone()]));
+            assert!(!models.pop().unwrap().1.unwrap().is_empty());
+        }
     }
 }

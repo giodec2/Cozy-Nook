@@ -7,7 +7,7 @@ use bevy_egui::egui::{
 
 use crate::{
     catalog::{Catalog, CatalogItem},
-    editor::{Editor, Shelf},
+    editor::{BuildPage, Editor, Shelf},
     library_browser::LibraryBrowser,
     packages::PACKS,
     taxonomy::{FAMILIES, ROOMS, build_section, family},
@@ -159,7 +159,9 @@ fn search(ui: &mut Ui, query: &mut String, hint: &str) -> bool {
             if cleared {
                 query.clear();
             }
-            let edit = egui::TextEdit::singleline(query).hint_text(hint);
+            let edit = egui::TextEdit::singleline(query)
+                .id(ui.make_persistent_id("catalogue_search"))
+                .hint_text(hint);
             ui.add_sized([ui.available_width(), ui.spacing().interact_size.y], edit)
                 .changed()
                 || cleared
@@ -170,8 +172,10 @@ fn search(ui: &mut Ui, query: &mut String, hint: &str) -> bool {
 }
 
 fn build(ui: &mut Ui, editor: &mut Editor, catalog: &Catalog) {
-    let Some(section) = editor.build_page else {
-        return;
+    let section = match editor.build_page {
+        Some(BuildPage::Library(section)) => section,
+        Some(BuildPage::Stairs) => "Structure",
+        _ => return,
     };
     if heading(ui, section) {
         editor.build_page = None;
@@ -181,8 +185,31 @@ fn build(ui: &mut Ui, editor: &mut Editor, catalog: &Catalog) {
         return;
     }
     opening_tool(ui, editor, section);
-    let all = catalog.items.iter().filter(|i| i.room == section);
-    if all.clone().next().is_none() {
+    let all = catalog.items.iter().filter(|i| {
+        i.room == section
+            && !matches!(
+                i.id.as_str(),
+                crate::building::STAIRS | crate::building::VOID
+            )
+    });
+    let count = all.clone().count();
+    if section == "Structure" {
+        let tools = Some(BuildPage::Stairs);
+        if count > 0 {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut editor.build_page, tools, "Connect floors");
+                ui.selectable_value(
+                    &mut editor.build_page,
+                    Some(BuildPage::Library(section)),
+                    format!("Library ({count})"),
+                );
+            });
+        }
+        if editor.build_page == tools || count == 0 {
+            crate::levels_ui::structure_tools(ui, editor);
+            return;
+        }
+    } else if count == 0 {
         ui.label(RichText::new("Add a library to browse more models.").color(MUTED));
         return;
     }
@@ -190,7 +217,11 @@ fn build(ui: &mut Ui, editor: &mut Editor, catalog: &Catalog) {
     let query = editor.build_query.trim().to_lowercase();
     let matches = all.filter(|i| matches_query(i, &query)).collect::<Vec<_>>();
     ui.label(RichText::new("Library models").strong())
-        .on_hover_text("Place these models independently in the plan.");
+        .on_hover_text(if matches!(section, "Doors" | "Windows") {
+            "Drop a model on a wall to cut a matching opening."
+        } else {
+            "Place a structural model in the plan."
+        });
     show_items(
         ui,
         editor,
@@ -269,7 +300,21 @@ fn contents(ui: &mut Ui, editor: &mut Editor, catalog: &Catalog) {
                             .is_none_or(|p| PACKS[p].ids.contains(&i.id))
                 }) && ui.link(format!("View in Build › {section}")).clicked()
                 {
-                    editor.build_page = Some(section);
+                    editor.build_page = Some(
+                        if section == "Structure"
+                            && [crate::building::STAIRS, crate::building::VOID]
+                                .iter()
+                                .any(|id| {
+                                    catalog
+                                        .get(id)
+                                        .is_some_and(|item| matches_query(item, &query))
+                                })
+                        {
+                            BuildPage::Stairs
+                        } else {
+                            BuildPage::Library(section)
+                        },
+                    );
                     editor.build_query.clone_from(&editor.browse.query);
                     editor.shelf = Shelf::Build;
                     return;

@@ -23,6 +23,7 @@ pub(crate) enum Tool {
     Window,
     Measure,
     Place,
+    Site(crate::site::Kind),
 }
 
 impl Tool {
@@ -35,6 +36,7 @@ impl Tool {
             Self::Window => "Add window",
             Self::Measure => "Measure",
             Self::Place => "Place model",
+            Self::Site(kind) => kind.label(),
         }
     }
 
@@ -47,12 +49,18 @@ impl Tool {
             Self::Wall => "Click a start and end point · Hold Shift to draw freely",
             Self::Door | Self::Window => "Hover over a wall, then click to insert the opening",
             Self::Measure => "Click two points to measure · Esc to clear",
+            Self::Site(kind) if kind.linear() => {
+                "Click two endpoints or drag a straight section · Shift to draw freely"
+            }
+            Self::Site(_) => {
+                "Drag a rectangle or click two corners · Set dimensions in the inspector"
+            }
             Self::Place => "Click to place · R rotates · Esc cancels",
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Selection {
     Room(usize),
     Wall(u64),
@@ -95,13 +103,24 @@ pub(crate) enum Shelf {
     Materials,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum BuildPage {
+    Library(&'static str),
+    Stairs,
+    Outdoors,
+    Roof,
+    Trace,
+}
+
 #[derive(Clone)]
 pub(crate) enum Action {
     Home,
     New,
     Example,
+    House,
     Open,
     OpenLocal(String),
+    ImportPath(PathBuf),
     Quit,
 }
 
@@ -146,8 +165,10 @@ pub(crate) enum Gesture {
 #[derive(Resource)]
 pub(crate) struct Editor {
     pub screen: Screen,
+    pub mcp: crate::mcp::Desktop,
     pub project: Project,
     pub rooms: Vec<RoomFace>,
+    pub floor_areas: Vec<f64>,
     pub context_room: Option<usize>,
     pub sample: Project,
     pub revision: u64,
@@ -159,9 +180,22 @@ pub(crate) struct Editor {
     pub measurement: Option<(Point, Point)>,
     pub camera: PlanCamera,
     pub fit_plan: bool,
+    pub plan_size: Option<egui::Vec2>,
     pub fit_scene: bool,
+    pub reset_camera: bool,
     pub snap: bool,
+    pub wall_gap: f64,
+    pub guides: Vec<crate::alignment::Guide>,
     pub full_3d: bool,
+    pub whole_house: bool,
+    pub show_below: bool,
+    pub trace: crate::blueprint::Trace,
+    pub gallery: crate::gallery::Gallery,
+    pub bundle: Option<crate::bundle::Job>,
+    pub close_after_bundle: bool,
+    pub shot_name: String,
+    pub floor_dialog: Option<crate::levels_ui::FloorDialog>,
+    editing_level: usize,
     pub preview: bool,
     pub placement: Option<String>,
     pub place_rotation: f64,
@@ -177,7 +211,7 @@ pub(crate) struct Editor {
     pub room_exact: bool,
     pub wall_length: f64,
     pub browse: crate::catalog_menu::Browse,
-    pub build_page: Option<&'static str>,
+    pub build_page: Option<BuildPage>,
     pub build_query: String,
     pub previews: std::collections::HashMap<String, Option<egui::TextureHandle>>,
     pub status: Option<(String, bool, Instant)>,
@@ -189,12 +223,15 @@ pub(crate) struct Editor {
     pub library_dirty: bool,
     pub pending_preview_capture: Option<String>,
     pub(crate) filename: Option<PathBuf>,
+    recovery: crate::recovery::Recovery,
     saved_revision: u64,
+    slider_drag: Option<(egui::Id, f64, u64)>,
     history: VecDeque<(u64, Project)>,
     future: Vec<(u64, Project)>,
     document_revision: u64,
     sequence: u64,
     imports: Option<Mutex<mpsc::Receiver<ImportResult>>>,
+    restoring_catalog: bool,
 }
 
 impl Default for Editor {
@@ -205,9 +242,21 @@ impl Default for Editor {
 
 impl Editor {
     pub fn new(project: Project) -> Self {
+        let rooms = project.faces();
         Self {
             screen: Screen::Editor,
-            rooms: project.faces(),
+            mcp: Default::default(),
+            whole_house: false,
+            show_below: true,
+            trace: Default::default(),
+            gallery: Default::default(),
+            bundle: None,
+            close_after_bundle: false,
+            shot_name: String::new(),
+            floor_dialog: None,
+            editing_level: project.active,
+            floor_areas: project.floor_areas(project.active, &rooms),
+            rooms,
             context_room: None,
             sample: project.clone(),
             name_draft: project.name.clone(),
@@ -221,8 +270,12 @@ impl Editor {
             measurement: None,
             camera: PlanCamera::default(),
             fit_plan: true,
+            plan_size: None,
             fit_scene: true,
+            reset_camera: true,
             snap: true,
+            wall_gap: 0.,
+            guides: vec![],
             full_3d: false,
             preview: true,
             placement: None,
@@ -250,43 +303,111 @@ impl Editor {
             library_dirty: true,
             pending_preview_capture: None,
             filename: None,
+            recovery: Default::default(),
             saved_revision: 0,
+            slider_drag: None,
             history: VecDeque::new(),
             future: Vec::new(),
             document_revision: 0,
             sequence: 0,
             imports: None,
+            restoring_catalog: false,
         }
     }
 }
 
 impl Editor {
     pub fn edit(&mut self, change: impl FnOnce(&mut Project) -> Result<(), String>) -> bool {
+        self.record_edit(None, change)
+    }
+
+    /// Every live value is saveable, but a continuous pointer drag gets just one Undo.
+    pub fn edit_slider(&mut self, response: &egui::Response, change: impl FnOnce(&mut Project)) {
+        if response.changed() {
+            let press = response.ctx.input(|i| i.pointer.press_start_time());
+            self.record_edit(press.map(|start| (response.id, start)), |p| {
+                change(p);
+                Ok(())
+            });
+        }
+    }
+
+    fn record_edit(
+        &mut self,
+        slider: Option<(egui::Id, f64)>,
+        change: impl FnOnce(&mut Project) -> Result<(), String>,
+    ) -> bool {
         self.cancel_gesture();
         let mut next = self.project.clone();
-        if let Err(message) = change(&mut next).and_then(|()| next.validate()) {
+        if let Err(message) = change(&mut next).and_then(|()| {
+            next.fit_stairs();
+            next.validate()
+        }) {
             self.notify(message, true);
             return false;
         }
         if next == self.project {
             return false;
         }
-        if self.history.len() >= 80 {
-            self.history.pop_front();
-        }
         let walls_changed = self.project.walls != next.walls;
+        let pending_name = (self.name_draft != self.project.name && next.name == self.project.name)
+            .then(|| self.name_draft.clone());
         let previous = std::mem::replace(&mut self.project, next);
-        self.history.push_back((self.document_revision, previous));
+        let continuing = slider.is_some_and(|(id, start)| {
+            self.slider_drag == Some((id, start, self.document_revision))
+                && self.saved_revision != self.document_revision
+        });
+        if !continuing {
+            if self.history.len() >= 80 {
+                self.history.pop_front();
+            }
+            self.history.push_back((self.document_revision, previous));
+        }
+        self.slider_drag = slider.map(|(id, start)| (id, start, self.sequence + 1));
         self.future.clear();
         self.sequence += 1;
         self.document_revision = self.sequence;
         self.changed(walls_changed);
+        if let Some(name) = pending_name {
+            self.name_draft = name;
+        }
         true
+    }
+
+    pub fn visible_levels(&self) -> usize {
+        if self.whole_house {
+            self.project.level_count()
+        } else {
+            self.project.active + 1
+        }
+    }
+
+    pub fn switch_level(&mut self, level: usize) {
+        if level >= self.project.level_count() || !self.apply_draft() || !self.commit_name() {
+            return;
+        }
+        self.cancel_gesture();
+        self.project.active = level;
+        if self.whole_house {
+            self.fit_scene = true;
+        }
+        self.whole_house = false;
+        self.changed(true);
     }
 
     fn changed(&mut self, walls_changed: bool) {
         self.revision += 1;
-        if walls_changed {
+        let switched = self.editing_level != self.project.active;
+        if switched {
+            self.editing_level = self.project.active;
+            self.fit_plan = true;
+            self.selected.clear();
+            self.paint.open = false;
+            self.whole_house = false;
+            self.fit_scene = true;
+            self.set_tool(Tool::Select);
+        }
+        if walls_changed || switched {
             self.rooms = self.project.faces();
         }
         if !self.posed_views.is_empty() {
@@ -299,8 +420,46 @@ impl Editor {
                 .collect();
             self.posed_views.retain(|id, _| posed.contains(id));
         }
+        if self.project.blueprint.is_none() {
+            self.trace = Default::default();
+        }
         self.name_draft.clone_from(&self.project.name);
         self.refresh_selection();
+    }
+
+    pub fn maintain_recovery(&mut self) {
+        if self.document_revision == self.saved_revision {
+            self.clear_recovery();
+        } else if self.gesture.is_none()
+            && let Err(error) = crate::storage::recovery_dir().and_then(|dir| {
+                self.recovery
+                    .tick(Instant::now(), &dir, &self.project, self.document_revision)
+            })
+        {
+            self.notify(format!("Could not back up edits. {error}"), true);
+        }
+    }
+
+    pub fn checkpoint(&mut self) -> Result<(), String> {
+        if self.document_revision == self.saved_revision {
+            self.recovery.clear()
+        } else {
+            self.recovery.checkpoint(
+                &crate::storage::recovery_dir()?,
+                &self.project,
+                self.document_revision,
+            )
+        }
+    }
+
+    pub fn backed_up(&self) -> bool {
+        self.recovery.backed_up(self.document_revision)
+    }
+
+    fn clear_recovery(&mut self) {
+        if let Err(error) = self.recovery.clear() {
+            self.notify(format!("Could not remove the recovery copy. {error}"), true);
+        }
     }
 
     pub fn dirty(&self) -> bool {
@@ -320,9 +479,11 @@ impl Editor {
     pub fn undo(&mut self) {
         self.start = None;
         self.cancel_gesture();
-        self.selected.retain(|s| !matches!(s, Selection::Room(_)));
         if let Some((revision, project)) = self.history.pop_back() {
             let walls_changed = self.project.walls != project.walls;
+            if walls_changed {
+                self.selected.retain(|s| !matches!(s, Selection::Room(_)));
+            }
             let previous = std::mem::replace(&mut self.project, project);
             self.future.push((self.document_revision, previous));
             self.document_revision = revision;
@@ -333,9 +494,11 @@ impl Editor {
     pub fn redo(&mut self) {
         self.start = None;
         self.cancel_gesture();
-        self.selected.retain(|s| !matches!(s, Selection::Room(_)));
         if let Some((revision, project)) = self.future.pop() {
             let walls_changed = self.project.walls != project.walls;
+            if walls_changed {
+                self.selected.retain(|s| !matches!(s, Selection::Room(_)));
+            }
             let previous = std::mem::replace(&mut self.project, project);
             self.history.push_back((self.document_revision, previous));
             self.document_revision = revision;
@@ -349,6 +512,7 @@ impl Editor {
     }
 
     fn refresh_selection(&mut self) {
+        self.floor_areas = self.project.floor_areas(self.project.active, &self.rooms);
         self.selected.retain(|item| match item {
             Selection::Room(i) => *i < self.rooms.len(),
             Selection::Wall(id) => self.project.walls.iter().any(|w| w.id == *id),
@@ -374,6 +538,7 @@ impl Editor {
                         .style(room)
                         .cloned()
                         .unwrap_or_else(|| RoomStyle {
+                            finishes: Default::default(),
                             anchor: room.interior(),
                             name: format!("Room {}", i + 1),
                             floor: self.project.floor,
@@ -434,8 +599,13 @@ impl Editor {
                 }
                 Object::Wall(next) => {
                     let id = next.id;
-                    let wall = project.walls.iter().find(|wall| wall.id == id).unwrap();
-                    editing::reshape(project, &[(wall.clone(), next.a, next.b)])?;
+                    let wall = project
+                        .walls
+                        .iter()
+                        .find(|wall| wall.id == id)
+                        .unwrap()
+                        .clone();
+                    editing::reshape(project, &[(wall, next.a, next.b)])?;
                     *project.walls.iter_mut().find(|wall| wall.id == id).unwrap() = next;
                 }
                 Object::Opening(next) => {
@@ -621,6 +791,7 @@ impl Editor {
         } else {
             0.
         };
+        self.guides.clear();
         let mut delta = end - *start;
         let result = if let Some(rooms) = rooms {
             let ends = prepared
@@ -636,6 +807,29 @@ impl Editor {
                     .translate(prepared, ids, delta)
                     .map(|(p, faces)| (p, Some(faces)))
             }
+        } else if snap
+            && *handle == Handle::Body
+            && let [Selection::Furniture(id)] = ids.as_slice()
+            && let Some(f) = prepared.furniture.iter().find(|f| f.id == *id)
+        {
+            let (at, guides) = crate::alignment::snap(
+                prepared,
+                f,
+                f.position + delta,
+                tolerance.min(0.10),
+                self.wall_gap,
+            );
+            self.guides = guides;
+            let grid = |d: f64, s: f64| {
+                if (s - d).abs() < 1e-8 && self.guides.is_empty() {
+                    (d * 10.).round() / 10.
+                } else {
+                    s
+                }
+            };
+            let shift = at - f.position;
+            let p = *start + Point::new(grid(delta.x, shift.x), grid(delta.y, shift.y));
+            editing::moved(prepared, ids, *handle, *start, p, 0.).map(|p| (p, None))
         } else {
             editing::moved(prepared, ids, *handle, *start, end, tolerance).map(|p| (p, None))
         };
@@ -679,6 +873,7 @@ impl Editor {
     }
 
     pub fn finish_move(&mut self) {
+        self.guides.clear();
         if matches!(self.gesture, Some(Gesture::Transform(_))) {
             let Some(Gesture::Transform(drag)) = self.gesture.take() else {
                 unreachable!()
@@ -729,6 +924,7 @@ impl Editor {
     }
 
     pub fn cancel_gesture(&mut self) {
+        self.guides.clear();
         match self.gesture.take() {
             Some(Gesture::Move {
                 original,
@@ -790,10 +986,27 @@ impl Editor {
         self.cancel_gesture();
         self.placement = None;
         self.place_rotation = 0.0;
+        self.trace.cancel();
         self.tool = tool;
         if tool != Tool::Select {
+            self.whole_house = false;
             self.select(None);
-            self.full_3d = false;
+            if !matches!(tool, Tool::Door | Tool::Window) {
+                self.full_3d = false;
+            }
+        }
+    }
+
+    pub fn insert_opening(&mut self, opening: Opening, repeat: bool) {
+        let id = opening.id;
+        if self.edit(|p| {
+            p.openings.push(opening);
+            Ok(())
+        }) && !repeat
+        {
+            self.set_tool(Tool::Select);
+            self.select(Some(Selection::Opening(id)));
+            self.status = None;
         }
     }
 
@@ -831,21 +1044,40 @@ impl Editor {
     pub fn perform(&mut self, action: Action, catalog: Option<&mut Catalog>) {
         match action {
             Action::Home => {
+                self.clear_recovery();
                 self.cancel_gesture();
                 self.paint.open = false;
+                self.history.clear();
+                self.future.clear();
+                self.posed_views.clear();
+                self.top_views.clear();
+                self.trace = Default::default();
                 self.screen = Screen::Home;
+                self.revision += 1;
                 self.library_dirty = true;
             }
             Action::New => {
                 self.open_document(Project::default(), None);
+                self.set_tool(Tool::Room);
                 self.local_id = None;
                 self.screen = Screen::Editor;
+            }
+            Action::House => {
+                if let Some(catalog) = catalog {
+                    self.open_document(crate::samples::linden(catalog), None);
+                    self.screen = Screen::Editor;
+                    self.notify(
+                        "Choose House for the exterior or use the floor menu to go upstairs.",
+                        false,
+                    );
+                }
             }
             Action::Example => {
                 self.open_document(self.sample.clone(), None);
                 self.local_id = None;
                 self.screen = Screen::Editor;
             }
+            Action::ImportPath(path) => self.open_external_path(&path),
             Action::OpenLocal(id) => {
                 let result = crate::storage::projects_dir()
                     .and_then(|dir| crate::storage::load_local_project_in(&dir, &id));
@@ -865,73 +1097,111 @@ impl Editor {
                     .add_filter("Cozy Nook plan", &["nook"])
                     .pick_file()
                 {
-                    self.open_external_path(&path, catalog);
+                    self.open_external_path(&path);
                 }
             }
-            Action::Quit => self.quit = true,
+            Action::Quit => {
+                self.clear_recovery();
+                self.quit = true;
+            }
         }
     }
 
-    pub fn open_external_path(&mut self, path: &std::path::Path, catalog: Option<&mut Catalog>) {
+    pub fn open_external_path(&mut self, path: &std::path::Path) {
         let is_bundle = path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("nookbundle") || e.eq_ignore_ascii_case("zip"));
-        if is_bundle {
-            let result = crate::storage::libraries_dir()
-                .and_then(|libs| crate::bundle::import_bundle(path, &libs));
-            match result {
-                Ok(imported) => {
-                    if let Some(cat) = catalog {
-                        for lib in imported.libraries {
-                            cat.install(lib);
-                        }
-                    }
-                    let saved = crate::storage::projects_dir().and_then(|dir| {
-                        crate::storage::save_local_project_in(
-                            &dir,
-                            None,
-                            &imported.project,
-                            imported.preview_png.as_deref(),
-                        )
-                    });
-                    self.open_document(imported.project, None);
-                    if let Ok(summary) = saved {
-                        self.local_id = Some(summary.meta.id);
-                        self.library_dirty = true;
-                    }
-                    self.screen = Screen::Editor;
-                    let note = if imported.installed_assets > 0 {
-                        format!(
-                            "Bundle imported ({} furniture {} installed)",
-                            imported.installed_assets,
-                            if imported.installed_assets == 1 {
-                                "piece"
-                            } else {
-                                "pieces"
-                            }
-                        )
-                    } else {
-                        "Bundle imported and saved locally".into()
-                    };
-                    self.notify(note, false);
+        if !is_bundle {
+            self.open_plan_copy(path, None);
+            return;
+        }
+        match crate::storage::libraries_dir() {
+            Ok(dir) => self.bundle = Some(crate::bundle::Job::open(path.to_owned(), dir)),
+            Err(error) => self.notify(error, true),
+        }
+    }
+
+    pub fn poll_bundle(
+        &mut self,
+        catalog: &mut Catalog,
+        browser: &mut crate::library_browser::LibraryBrowser,
+    ) {
+        use crate::bundle::Completed;
+        if !self.bundle.as_ref().is_some_and(|job| job.ready()) {
+            return;
+        }
+        let result = self.bundle.take().unwrap().finish();
+        self.mcp.complete_export(&result);
+        match result {
+            Ok(Completed::Imported(imported)) => {
+                for library in imported.libraries {
+                    browser.register(catalog, library);
                 }
-                Err(error) => self.notify(error, true),
+                let saved = crate::storage::projects_dir().and_then(|dir| {
+                    crate::storage::save_local_project_in(
+                        &dir,
+                        None,
+                        &imported.project,
+                        imported.preview_png.as_deref(),
+                    )
+                });
+                let count = imported.installed_assets;
+                let note = if count > 0 {
+                    let unit = if count == 1 { "model" } else { "models" };
+                    format!("Imported bundle with {count} extra {unit}")
+                } else {
+                    "Bundle imported and saved locally".into()
+                };
+                self.open_import(imported.project, saved, note);
             }
-        } else {
-            match Project::load(path) {
-                Ok(project) => {
-                    let saved = crate::storage::projects_dir().and_then(|dir| {
-                        crate::storage::save_local_project_in(&dir, None, &project, None)
-                    });
-                    self.open_document(project, None);
-                    if let Ok(summary) = saved {
-                        self.local_id = Some(summary.meta.id);
-                        self.library_dirty = true;
-                    }
-                    self.screen = Screen::Editor;
-                    self.notify("Plan imported to your local library", false);
+            Ok(Completed::Exported(message)) => self.notify(message, false),
+            Err(error) => {
+                let cancelled = error == "Bundle transfer cancelled.";
+                self.notify(error, !cancelled);
+            }
+        }
+        if std::mem::take(&mut self.close_after_bundle) {
+            self.request(Action::Quit);
+        }
+    }
+
+    pub fn open_plan_copy(&mut self, path: &std::path::Path, label: Option<&str>) {
+        match Project::load(path) {
+            Ok(mut project) => {
+                if let Some(label) = label {
+                    project.name = crate::storage::name_for_copy(&project.name, label);
                 }
-                Err(error) => self.notify(error, true),
+                let saved = crate::storage::projects_dir().and_then(|dir| {
+                    crate::storage::save_local_project_in(&dir, None, &project, None)
+                });
+                let message = if label.is_some() {
+                    "Opened a separate copy. The original project is unchanged."
+                } else {
+                    "Plan imported to your local library"
+                };
+                self.open_import(project, saved, message.into());
+            }
+            Err(error) => self.notify(error, true),
+        }
+    }
+
+    fn open_import(
+        &mut self,
+        project: Project,
+        saved: Result<crate::storage::ProjectSummary, String>,
+        note: String,
+    ) {
+        self.open_document(project, None);
+        self.screen = Screen::Editor;
+        match saved {
+            Ok(summary) => {
+                self.local_id = Some(summary.meta.id);
+                self.library_dirty = true;
+                self.notify(note, false);
+            }
+            Err(error) => {
+                self.saved_revision = 0;
+                self.notify(format!("Opened but could not save locally. {error}"), true);
             }
         }
     }
@@ -940,8 +1210,19 @@ impl Editor {
         self.cancel_gesture();
         self.paint.open = false;
         self.paint.picked = None;
+        self.clear_recovery();
         self.project = project;
+        self.status = None;
+        self.reset_camera = true;
         self.filename = path;
+        self.pending_preview_capture = None;
+        self.measurement = None;
+        self.context_room = None;
+        self.build_page = None;
+        self.build_query.clear();
+        self.posed_views.clear();
+        self.shot_name.clear();
+        self.trace = Default::default();
         self.local_id = None;
         self.history.clear();
         self.future.clear();
@@ -952,6 +1233,7 @@ impl Editor {
         self.select(None);
         self.shelf = Shelf::Build;
         self.full_3d = false;
+        self.whole_house = false;
         self.fit_plan = true;
         self.fit_scene = true;
         self.changed(true);
@@ -981,15 +1263,16 @@ impl Editor {
     /// Save locally into Cozy Nook's managed project library without opening a file picker.
     /// Pass `export_as = true` (e.g. `Ctrl+Shift+S`) to export a standalone `.nook` file.
     pub fn save(&mut self, export_as: bool) -> bool {
-        if !self.prepare_for_save() {
-            return false;
-        }
         if export_as {
             return self.export_nook();
+        }
+        if !self.prepare_for_save() {
+            return false;
         }
         if let Some(path) = self.filename.clone().filter(|_| self.local_id.is_none()) {
             return match self.project.save(&path) {
                 Ok(()) => {
+                    self.clear_recovery();
                     self.saved_revision = self.document_revision;
                     self.notify("Project saved", false);
                     true
@@ -1000,28 +1283,53 @@ impl Editor {
                 }
             };
         }
-        let thumb = crate::storage::render_plan_thumbnail(&self.project);
-        let result = crate::storage::projects_dir().and_then(|dir| {
-            crate::storage::save_local_project_in(
-                &dir,
-                self.local_id.as_deref(),
-                &self.project,
-                Some(&thumb),
-            )
-        });
-        match result {
-            Ok(saved) => {
-                let id = saved.meta.id;
-                self.local_id = Some(id.clone());
-                self.pending_preview_capture = Some(id);
-                self.saved_revision = self.document_revision;
-                self.library_dirty = true;
-                self.notify("Project saved", false);
-                true
-            }
+        match self.save_managed(false) {
+            Ok(_) => true,
             Err(error) => {
                 self.notify(error, true);
                 false
+            }
+        }
+    }
+
+    pub fn save_managed(&mut self, copy: bool) -> Result<String, String> {
+        let thumb = crate::storage::render_plan_thumbnail(&self.project);
+        let saved = crate::storage::save_local_project_in(
+            &crate::storage::projects_dir()?,
+            if copy { None } else { self.local_id.as_deref() },
+            &self.project,
+            Some(&thumb),
+        )?;
+        let id = saved.meta.id;
+        self.local_id = Some(id.clone());
+        self.filename = None;
+        self.clear_recovery();
+        self.pending_preview_capture = Some(id.clone());
+        self.saved_revision = self.document_revision;
+        self.library_dirty = true;
+        self.notify("Project saved", false);
+        Ok(id)
+    }
+
+    pub fn export_destination(
+        &mut self,
+        stem: &str,
+        label: &str,
+        extension: &str,
+    ) -> Option<PathBuf> {
+        let filename = format!(
+            "{}.{extension}",
+            crate::storage::sanitize_filename(stem, "Cozy Nook")
+        );
+        let selected = rfd::FileDialog::new()
+            .add_filter(label, &[extension])
+            .set_file_name(filename)
+            .save_file()?;
+        match crate::storage::export_path(selected, extension) {
+            Ok(path) => Some(path),
+            Err(error) => {
+                self.notify(error, true);
+                None
             }
         }
     }
@@ -1030,21 +1338,8 @@ impl Editor {
         if !self.prepare_for_save() {
             return false;
         }
-        let default_name = format!(
-            "{}.nook",
-            crate::storage::sanitize_filename(&self.project.name, "My floor plan")
-        );
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Cozy Nook plan", &["nook"])
-            .set_file_name(&default_name)
-            .save_file()
-            .map(|p| {
-                if p.extension().is_none() {
-                    p.with_extension("nook")
-                } else {
-                    p
-                }
-            })
+        let Some(path) =
+            self.export_destination(&self.project.name.clone(), "Cozy Nook plan", "nook")
         else {
             return false;
         };
@@ -1060,64 +1355,64 @@ impl Editor {
         }
     }
 
-    pub fn export_bundle(&mut self) -> bool {
+    pub fn export_pdf(&mut self, catalog: &Catalog) {
         if !self.prepare_for_save() {
-            return false;
+            return;
         }
-        let default_name = format!(
-            "{}.nookbundle",
-            crate::storage::sanitize_filename(&self.project.name, "My floor plan")
-        );
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Cozy Nook bundle", &["nookbundle"])
-            .set_file_name(&default_name)
-            .save_file()
-            .map(|p| {
-                if p.extension().is_none() {
-                    p.with_extension("nookbundle")
-                } else {
-                    p
-                }
-            })
+        let Some(path) =
+            self.export_destination(&self.project.name.clone(), "A4 floor plans", "pdf")
         else {
-            return false;
+            return;
         };
-        let preview = self
-            .local_id
-            .as_deref()
-            .and_then(|id| {
-                crate::storage::projects_dir()
-                    .ok()
-                    .and_then(|dir| std::fs::read(dir.join(id).join("preview.png")).ok())
-            })
-            .unwrap_or_else(|| crate::storage::render_plan_thumbnail(&self.project));
-        let result = crate::storage::libraries_dir().and_then(|libs| {
-            crate::bundle::export_bundle(&self.project, &libs, Some(&preview), &path)
+        match crate::print::save(&self.project, catalog, &path) {
+            Ok(()) => {
+                let placeholders = self
+                    .project
+                    .levels()
+                    .flat_map(|level| &level.furniture)
+                    .filter(|f| {
+                        f.asset.contains(':')
+                            && catalog
+                                .get(&f.asset)
+                                .is_none_or(|item| item.model.is_empty())
+                    })
+                    .count();
+                let count = self.project.level_count();
+                let unit = if count == 1 { "sheet" } else { "sheets" };
+                let warning = if placeholders > 0 {
+                    format!(" · {placeholders} marked with ? until models load")
+                } else {
+                    String::new()
+                };
+                self.notify(
+                    format!("Exported {count} {unit}{warning} to {}", path.display()),
+                    false,
+                );
+            }
+            Err(error) => self.notify(error, true),
+        }
+    }
+
+    pub fn export_bundle(&mut self) {
+        if self.prepare_for_save() {
+            let source = self.local_id.clone().filter(|_| !self.dirty());
+            self.share_project(self.project.clone(), source.as_deref());
+        }
+    }
+
+    pub fn share_project(&mut self, project: Project, source: Option<&str>) {
+        let Some(path) = self.export_destination(&project.name, "Cozy Nook bundle", "nookbundle")
+        else {
+            return;
+        };
+        let preview = source.and_then(|id| {
+            crate::storage::projects_dir()
+                .ok()
+                .map(|dir| dir.join(id).join("preview.png"))
         });
-        match result {
-            Ok(report) => {
-                let mut msg = format!("Bundle exported to {}", path.display());
-                if report.embedded_count > 0 {
-                    msg.push_str(&format!(
-                        " · {} custom {} included",
-                        report.embedded_count,
-                        if report.embedded_count == 1 {
-                            "asset"
-                        } else {
-                            "assets"
-                        }
-                    ));
-                }
-                if !report.missing_assets.is_empty() {
-                    msg.push_str(&format!(" · {} unavailable", report.missing_assets.len()));
-                }
-                self.notify(msg, false);
-                true
-            }
-            Err(error) => {
-                self.notify(error, true);
-                false
-            }
+        match crate::storage::libraries_dir() {
+            Ok(dir) => self.bundle = Some(crate::bundle::Job::save(project, preview, path, dir)),
+            Err(error) => self.notify(error, true),
         }
     }
 
@@ -1126,16 +1421,27 @@ impl Editor {
     }
 
     pub fn start_import(&mut self, context: &egui::Context, source: Option<PathBuf>) {
-        if self.import_busy() {
-            return;
+        if let Err(error) = self.begin_import(Some(context), source) {
+            self.notify(error, true);
         }
-        let Some(directories) = directories::ProjectDirs::from("", "", "cozy-nook") else {
-            self.notify("Couldn't locate the local furniture library folder", true);
-            return;
-        };
-        let directory = directories.data_local_dir().join("libraries");
-        let ctx = context.clone();
+    }
+
+    pub fn refresh_catalog(&mut self) -> Result<(), String> {
+        self.begin_import(None, None)
+    }
+
+    fn begin_import(
+        &mut self,
+        context: Option<&egui::Context>,
+        source: Option<PathBuf>,
+    ) -> Result<(), String> {
+        if self.import_busy() {
+            return Err("The catalogue is already loading.".into());
+        }
+        let directory = crate::storage::libraries_dir()?;
+        let ctx = context.cloned();
         let (sender, receiver) = mpsc::channel();
+        self.restoring_catalog = source.is_none();
         self.imports = Some(Mutex::new(receiver));
         std::thread::spawn(move || {
             let result = match source {
@@ -1143,11 +1449,19 @@ impl Editor {
                 None => Catalog::read_cached(&directory),
             };
             let _ = sender.send(result);
-            ctx.request_repaint();
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
         });
+        Ok(())
     }
 
-    pub fn poll_import(&mut self, catalog: &mut Catalog, context: &egui::Context) {
+    pub fn poll_import(
+        &mut self,
+        catalog: &mut Catalog,
+        browser: &mut crate::library_browser::LibraryBrowser,
+        context: &egui::Context,
+    ) {
         let Some(receiver) = &self.imports else {
             return;
         };
@@ -1162,10 +1476,17 @@ impl Editor {
                         let name = (libraries.len() == 1).then(|| libraries[0].name.clone());
                         for library in libraries {
                             skipped += library.skipped;
-                            added += catalog.install(library);
+                            added += browser.register(catalog, library);
                         }
                         self.revision += 1;
-                        let mut message = format!("{added} furniture items imported");
+                        if self.restoring_catalog && skipped == 0 {
+                            return;
+                        }
+                        let mut message = if added == 1 {
+                            "1 furniture item imported".to_owned()
+                        } else {
+                            format!("{added} furniture items imported")
+                        };
                         if let Some(name) = name {
                             message.push_str(&format!(" from {name}"));
                         }
@@ -1192,6 +1513,84 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drag_finds_clearance_equal_gaps_and_alignment_without_affecting_nudges() {
+        let mut p = Project::default();
+        p.add_wall(Point::new(-4., -2.), Point::new(4., -2.));
+        let demo = Project::demo();
+        for x in [-2., 2., 3.] {
+            let mut item = demo.furniture[1].clone();
+            item.id = p.next_id();
+            item.width = 1.;
+            item.depth = 0.8;
+            item.position = Point::new(x, 0.);
+            p.furniture.push(item);
+        }
+        let mut e = Editor::new(p);
+        e.select(Some(Selection::Furniture(e.project.furniture[2].id)));
+        e.begin_move(Point::new(3., 0.), Handle::Body);
+        e.preview_move(Point::new(0.06, 0.06), true);
+        assert!(e.project.furniture[2].position.dist(Point::default()) < 1e-5);
+        e.finish_move();
+        e.begin_move(Point::default(), Handle::Body);
+        e.preview_move(Point::new(0., -1.54), true);
+        e.finish_move();
+        assert!((e.project.furniture[2].position.y + 1.52).abs() < 0.0001);
+        e.nudge(Point::new(0., 0.01));
+        assert!((e.project.furniture[2].position.y + 1.51).abs() < 0.0001);
+    }
+
+    #[test]
+    fn storeys_have_independent_layouts_preserve_assets_and_undo_across_floors() {
+        let catalog = Catalog::default();
+        let mut editor = Editor::new(catalog.example());
+        let original = editor.project.clone();
+        editor.edit(|p| p.add_level(crate::model::NewLevel::Shell));
+        assert_eq!(editor.project.active, 1);
+        assert!(editor.project.furniture.is_empty());
+        assert_eq!(editor.rooms.len(), 2);
+        assert_eq!(editor.project.asset_ids().count(), original.furniture.len());
+        assert!((editor.project.elevation(1) - 2.85).abs() < 0.001);
+        editor.edit(|p| {
+            p.walls[0].color = [100, 110, 120];
+            Ok(())
+        });
+        editor.switch_level(0);
+        assert_eq!(editor.project.walls, original.walls);
+        editor.undo();
+        assert_eq!(editor.project.active, 1);
+        assert_eq!(editor.project.walls, original.walls);
+        editor.redo();
+        assert_eq!(
+            editor.project.levels().nth(1).unwrap().walls[0].color,
+            [100, 110, 120]
+        );
+        let reopened = Project::from_json_bytes(&editor.project.to_json_bytes().unwrap()).unwrap();
+        assert_eq!(reopened, editor.project);
+        editor.undo();
+        editor.undo();
+        assert_eq!(editor.project, original);
+    }
+
+    #[test]
+    fn failed_import_save_leaves_the_new_plan_recoverable() {
+        let mut editor = Editor::default();
+        let project = Project::default();
+        editor.open_import(
+            project.clone(),
+            Err("Disk full".into()),
+            "Plan imported".into(),
+        );
+        assert_eq!(editor.project, project);
+        assert!(editor.local_id.is_none());
+        assert!(editor.dirty());
+        assert!(
+            matches!(editor.status.as_ref(), Some((message,true,_)) if message.contains("Disk full"))
+        );
+        editor.request(Action::Home);
+        assert!(editor.confirm.is_some());
+    }
 
     #[test]
     fn exact_room_is_a_single_undoable_change() {

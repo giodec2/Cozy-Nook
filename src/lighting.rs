@@ -7,11 +7,13 @@ use crate::{
     model::{Furniture, Project},
 };
 
-pub const DEFAULT_TIME_OF_DAY: f32 = 10.5;
+const DEFAULT_TIME_OF_DAY: f32 = 11.5;
 pub const DEFAULT_SUN_AZIMUTH: f32 = -128.0;
 pub const DEFAULT_CEILING_COLOR: [u8; 3] = [245, 242, 236];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
+)]
 pub enum GroundStyle {
     #[default]
     Studio,
@@ -59,8 +61,8 @@ impl CeilingMode {
     }
 }
 
-fn default_time_of_day() -> f32 {
-    DEFAULT_TIME_OF_DAY
+fn legacy_time_of_day() -> f32 {
+    10.5
 }
 fn default_sun_azimuth() -> f32 {
     DEFAULT_SUN_AZIMUTH
@@ -72,7 +74,7 @@ fn default_true() -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Environment {
     /// Local solar time in hours (`0.0..=24.0`).
-    #[serde(default = "default_time_of_day")]
+    #[serde(default = "legacy_time_of_day")]
     pub time_of_day: f32,
     /// Compass orientation offset for the sun path in degrees (`-180.0..=180.0`).
     #[serde(default = "default_sun_azimuth")]
@@ -116,8 +118,16 @@ impl Environment {
             && (-360.0..=360.0).contains(&self.sun_azimuth)
     }
 
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
+    // Older plans omitted the environment when it matched the original 10:30 settings.
+    pub fn file_default() -> Self {
+        Self {
+            time_of_day: legacy_time_of_day(),
+            ..Self::default()
+        }
+    }
+
+    pub fn is_file_default(&self) -> bool {
+        *self == Self::file_default()
     }
 }
 
@@ -171,7 +181,7 @@ pub struct LightSource {
 /// Quick time-of-day presets for UI buttons.
 pub const TIME_PRESETS: [(&str, f32); 5] = [
     ("Dawn", 6.5),
-    ("Day", 11.5),
+    ("Day", DEFAULT_TIME_OF_DAY),
     ("Golden", 18.0),
     ("Dusk", 19.6),
     ("Night", 22.5),
@@ -241,29 +251,29 @@ impl SolarState {
         let sun_illuminance = if is_night {
             240.0
         } else {
-            lerp(900.0, 13_500.0, daylight)
+            lerp(900.0, 10_400.0, daylight)
         };
 
         let fill_color = if is_night {
-            [0.24, 0.32, 0.54]
+            [0.53, 0.62, 0.85]
         } else {
             lerp3([0.62, 0.58, 0.78], [0.80, 0.90, 1.0], golden)
         };
         let fill_illuminance = if is_night {
-            110.0
+            300.0
         } else {
-            lerp(600.0, 4_200.0, daylight)
+            lerp(600.0, 1_900.0, daylight)
         };
 
         let ambient_color = if is_night {
-            [0.32, 0.42, 0.68]
+            [0.71, 0.76, 0.96]
         } else {
             lerp3([0.82, 0.70, 0.66], [0.91, 0.96, 1.0], golden)
         };
         let ambient_brightness = if is_night {
-            55.0
+            100.0
         } else {
-            lerp(130.0, 650.0, daylight)
+            lerp(130.0, 550.0, daylight)
         };
 
         let day_sky = match ground {
@@ -389,10 +399,10 @@ pub fn effective_lamp(item: &Furniture, entry: Option<&CatalogItem>) -> Option<L
     })
 }
 
-/// Active world-space practical light source resolved from a placed furniture lamp.
+/// Practical light source resolved from a placed furniture lamp.
 #[derive(Clone, Debug)]
 pub struct ResolvedLamp {
-    pub world_position: Vec3,
+    pub position: Vec3,
     pub color: [f32; 3],
     /// Bevy PointLight luminous power in lumens.
     pub lumens: f32,
@@ -432,43 +442,60 @@ pub fn local_light_sources(item: &Furniture, entry: Option<&CatalogItem>) -> Vec
 }
 
 /// Resolve all currently turned-on practical lights in the project.
-pub fn resolve_lamps(project: &Project, catalog: &Catalog) -> Vec<ResolvedLamp> {
+pub fn resolve_lamps(project: &Project, catalog: &Catalog, visible: usize) -> Vec<ResolvedLamp> {
     if !project.environment.lights_on {
         return Vec::new();
     }
     let mut out = Vec::new();
-    for item in &project.furniture {
-        let entry = catalog.get(&item.asset);
-        let Some(cfg) = effective_lamp(item, entry) else {
-            continue;
-        };
-        if !cfg.enabled || cfg.intensity <= 0.001 {
-            continue;
+    for (index, level) in project.levels().enumerate().take(visible) {
+        let y = (project.elevation(index) - project.elevation(project.active)) as f32;
+        for item in &level.furniture {
+            let entry = catalog.get(&item.asset);
+            let Some(cfg) = effective_lamp(item, entry) else {
+                continue;
+            };
+            if !cfg.enabled || cfg.intensity <= 0.001 {
+                continue;
+            }
+            let transform = item.transform();
+            for mut lamp in fixture_lights(item, entry, cfg) {
+                lamp.position = transform.transform_point(lamp.position) + Vec3::Y * y;
+                out.push(lamp);
+            }
         }
-        let sources = local_light_sources(item, entry);
-        let count = sources.len().max(1) as f32;
-        let matrix = item.transform().to_matrix();
-        let color = kelvin_to_srgb(cfg.warmth);
-        let category = entry.map_or("", |e| e.category.as_str());
-        let (base_watts, base_lumens, range) = match category {
-            "Candles" => (15.0, 22_000.0, 4.5),
-            "Ceiling lights" => (135.0, 260_000.0, 14.0),
-            "Outdoor lighting" => (150.0, 300_000.0, 16.0),
-            "Table lamps" => (68.0, 110_000.0, 8.5),
-            "Wall lights" => (75.0, 125_000.0, 9.5),
-            _ => (95.0, 175_000.0, 11.0),
-        };
-        for src in sources {
-            let world_position = matrix.transform_point3(Vec3::from_array(src.local));
-            out.push(ResolvedLamp {
-                world_position,
-                color,
-                lumens: (base_lumens * cfg.intensity) / count,
-                watts: (base_watts * cfg.intensity) / count,
-                radius: src.diameter.clamp(0.03, 0.25) * 0.5,
-                range: range * (0.75 + 0.25 * cfg.intensity),
-            });
-        }
+    }
+    out
+}
+
+/// Bulb coordinates in the fixture's own local frame.
+pub fn fixture_lights(
+    item: &Furniture,
+    entry: Option<&CatalogItem>,
+    cfg: LampConfig,
+) -> Vec<ResolvedLamp> {
+    let mut out = Vec::new();
+    let sources = local_light_sources(item, entry);
+    let count = sources.len().max(1) as f32;
+    let color = kelvin_to_srgb(cfg.warmth);
+    let category = entry.map_or("", |e| e.category.as_str());
+    let (base_watts, base_lumens, range) = match category {
+        "Candles" => (15.0, 22_000.0, 4.5),
+        "Ceiling lights" => (135.0, 260_000.0, 14.0),
+        "Outdoor lighting" => (150.0, 300_000.0, 16.0),
+        "Table lamps" => (68.0, 110_000.0, 8.5),
+        "Wall lights" => (75.0, 125_000.0, 9.5),
+        _ => (95.0, 175_000.0, 11.0),
+    };
+    for src in sources {
+        let position = Vec3::from_array(src.local);
+        out.push(ResolvedLamp {
+            position,
+            color,
+            lumens: (base_lumens * cfg.intensity) / count,
+            watts: (base_watts * cfg.intensity) / count,
+            radius: src.diameter.clamp(0.03, 0.25) * 0.5,
+            range: range * (0.75 + 0.25 * cfg.intensity),
+        });
     }
     out
 }
@@ -500,9 +527,11 @@ pub fn is_lamp_glow_part(slot_name: &str, positions: &[[f32; 3]]) -> bool {
     {
         return true;
     }
-    if ["iron", "metal", "wood", "base", "post", "stand", "cable", "cord", "negro", "black"]
-        .iter()
-        .any(|kw| lower.contains(kw))
+    if [
+        "iron", "metal", "wood", "base", "post", "stand", "cable", "cord", "negro", "black",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
     {
         return false;
     }
@@ -540,6 +569,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn new_plans_and_templates_start_at_day_without_relighting_saved_plans() {
+        let catalog = Catalog::default();
+        let (_, day) = TIME_PRESETS
+            .into_iter()
+            .find(|(name, _)| *name == "Day")
+            .unwrap();
+        for plan in [
+            Project::default(),
+            catalog.example(),
+            crate::samples::linden(&catalog),
+        ] {
+            assert_eq!(plan.environment.time_of_day, day, "{}", plan.name);
+            assert_eq!(
+                Project::from_json_bytes(&plan.to_json_bytes().unwrap()).unwrap(),
+                plan
+            );
+        }
+
+        let mut plan = Project::default();
+        plan.environment.time_of_day = 19.25;
+        assert_eq!(
+            Project::from_json_bytes(&plan.to_json_bytes().unwrap()).unwrap(),
+            plan
+        );
+        let mut old = serde_json::to_value(&plan).unwrap();
+        old.as_object_mut().unwrap().remove("environment");
+        assert_eq!(
+            serde_json::from_value::<Project>(old)
+                .unwrap()
+                .environment
+                .time_of_day,
+            10.5
+        );
+    }
+
+    #[test]
     fn solar_state_transitions_cleanly_between_day_golden_and_night() {
         let noon = SolarState::compute(13.0, -128.0, GroundStyle::Grass);
         let golden = SolarState::compute(18.5, -128.0, GroundStyle::Grass);
@@ -564,14 +629,14 @@ mod tests {
     fn elm_apartment_floor_lamp_resolves_as_active_light_source() {
         let catalog = Catalog::default();
         let project = catalog.example();
-        let lamps = resolve_lamps(&project, &catalog);
+        let lamps = resolve_lamps(&project, &catalog, 1);
         assert_eq!(lamps.len(), 1);
         let lamp = &lamps[0];
-        assert!(lamp.world_position.y > 1.0 && lamp.world_position.y < 1.6);
+        assert!(lamp.position.y > 1.0 && lamp.position.y < 1.6);
         assert!(lamp.watts > 20.0 && lamp.lumens > 200.0);
 
         let mut dark = project.clone();
         dark.environment.lights_on = false;
-        assert!(resolve_lamps(&dark, &catalog).is_empty());
+        assert!(resolve_lamps(&dark, &catalog, 1).is_empty());
     }
 }

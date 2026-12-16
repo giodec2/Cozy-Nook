@@ -16,8 +16,28 @@ pub struct PaintUi {
     family: String,
     custom: Option<[u8; 3]>,
     samples: finishes::Samples,
+    tiles: finishes::Samples,
 }
 impl PaintUi {
+    pub fn tile(&mut self, ctx: &egui::Context, finish: &Finish) -> egui::TextureId {
+        let dyed = finish.colour.is_some();
+        self.tiles
+            .entry((finish.texture.clone(), dyed))
+            .or_insert_with(|| {
+                let bytes = finishes::map_bytes(&finish.texture, finish.colour_map());
+                let image = image::load_from_memory(&bytes)
+                    .expect("bundled map")
+                    .thumbnail(256, 256)
+                    .into_rgb8();
+                let size = [image.width() as usize, image.height() as usize];
+                ctx.load_texture(
+                    format!("floor/{}/{dyed}", finish.texture),
+                    egui::ColorImage::from_rgb(size, image.as_raw()),
+                    egui::TextureOptions::LINEAR_REPEAT,
+                )
+            })
+            .id()
+    }
     pub fn pick(&mut self, which: Selection, key: &str) {
         if !self
             .picked
@@ -84,11 +104,14 @@ fn commit(e: &mut Editor, target: Selection, slot: &str, value: Option<Finish>) 
 }
 fn initial_family(target: Selection, slot: &Slot) -> &'static str {
     let name = slot.name.to_lowercase();
-    if matches!(target, Selection::Wall(_)) {
+    if matches!(target, Selection::Wall(_)) || slot.key == finishes::CEILING {
         "Paint & plaster"
     } else if slot.key == "handle" || name.contains("metal") || name.contains("iron") {
         "Metal"
-    } else if matches!(target, Selection::Opening(_))
+    } else if matches!(slot.key.as_str(), "liner" | "paving" | "coping") {
+        "Tile"
+    } else if slot.key == finishes::FLOOR
+        || matches!(target, Selection::Opening(_))
         || ["table", "frame", "wood", "base", "feet", "oak", "walnut"]
             .iter()
             .any(|w| name.contains(w))
@@ -170,11 +193,23 @@ pub fn panel(ui: &mut Ui, e: &mut Editor, catalog: &Catalog) -> bool {
         });
     let slot = &slots[next];
     e.paint.pick(target, &slot.key);
-    let current = e
-        .project
-        .finishes(target)
-        .and_then(|m| m.get(&slot.key))
-        .cloned();
+    let current = match target {
+        Selection::Room(i) => e
+            .rooms
+            .get(i)
+            .and_then(|r| e.project.style(r))
+            .map(|s| &s.finishes),
+        _ => e.project.finishes(target),
+    }
+    .and_then(|m| m.get(&slot.key))
+    .cloned();
+    if slot.key == finishes::CEILING {
+        ui.label(
+            RichText::new("Use Inside room or turn ceilings on in 3D to see this finish.")
+                .color(MUTED)
+                .size(12.),
+        );
+    }
     let spec = current.as_ref().and_then(|f| finishes::texture(&f.texture));
     if e.paint.family.is_empty() {
         e.paint.family =

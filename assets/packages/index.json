@@ -5528,6 +5528,7 @@
     "items": [
       {
         "id": "haven:modern_arm_chair_01",
+        "packed_sha256": "f92b33e0cf785aac28622cb70d65eaa8c386cb7cfe251b4a61006c4dc49403de",
         "name": "Oak lounge chair",
         "room": "Living room",
         "category": "Armchairs",
@@ -5590,6 +5591,7 @@
       },
       {
         "id": "haven:coffee_table_round_01",
+        "packed_sha256": "1a16296efcf5cbc4a25eac4ff425dc9fdd362357e3781d947d44649e4ad04a92",
         "name": "Round coffee table",
         "room": "Living room",
         "category": "Coffee tables",
@@ -5634,6 +5636,7 @@
       },
       {
         "id": "haven:side_table_01",
+        "packed_sha256": "aa3b3cb29a41bfaf0da1f2e66c7c1fbc76c1377ec7b16341aac650a4645a7642",
         "name": "Wooden side table",
         "room": "Living room",
         "category": "Side tables",
@@ -5678,6 +5681,7 @@
       },
       {
         "id": "haven:potted_plant_01",
+        "packed_sha256": "f0c5642a777bfb788c587d70b5717a80aa2ab9d183c9bbf3d4e57151d924e829",
         "name": "Potted plant",
         "room": "Living room",
         "category": "Plants",
@@ -5740,6 +5744,7 @@
       },
       {
         "id": "haven:alarm_clock_01",
+        "packed_sha256": "b09029b700d4a5701c4fac18842357ee5e7d1b391cb887ea335ed734c74caabd",
         "name": "Alarm Clock 01",
         "room": "Decor",
         "category": "Clocks",
@@ -5802,6 +5807,7 @@
       },
       {
         "id": "haven:anthurium_botany_01",
+        "packed_sha256": "f9f1210af88d6587936c82d4ccd5ee4aa050ac9a3768bc48c2e9bbd54d351e32",
         "name": "Anthurium Botany 01",
         "room": "Living room",
         "category": "Plants",
@@ -5846,6 +5852,7 @@
       },
       {
         "id": "haven:antique_ceramic_vase_01",
+        "packed_sha256": "02e1f2015c13f894969b9aaf9a2dc58ef6f11e10dd07302fe48342c7069b2e23",
         "name": "Antique Ceramic Vase 01",
         "room": "Decor",
         "category": "Vases",
@@ -5890,6 +5897,7 @@
       },
       {
         "id": "haven:ArmChair_01",
+        "packed_sha256": "1c6b85238321b969eb7ecf483818a88c469a48dcde6f68f0b7b4c288ca06aa24",
         "name": "Arm Chair 01",
         "room": "Living room",
         "category": "Chairs",
@@ -5934,6 +5942,7 @@
       },
       {
         "id": "haven:bar_chair_round_01",
+        "packed_sha256": "a1d23693f32ee22c1fa547dd5e45e84d19ecb53d955195b10bfb9fa9775fb552",
         "name": "Bar Chair Round 01",
         "room": "Living room",
         "category": "Stools",
@@ -5978,6 +5987,7 @@
       },
       {
         "id": "haven:book_encyclopedia_set_01",
+        "packed_sha256": "7241153f81b1beadf0e95adc33477a838460d42726d5633d632c36e649dc7245",
         "name": "Book Encyclopedia Set 01",
         "room": "Decor",
         "category": "Books & magazines",
@@ -6040,6 +6050,7 @@
       },
       {
         "id": "haven:brass_candleholders",
+        "packed_sha256": "f644de726af07d7839d83ace1b64cbe097533704ad52167585aff77b54232b81",
         "name": "Brass Candleholders",
         "room": "Lighting",
         "category": "Candles",
@@ -6150,6 +6161,7 @@
       },
       {
         "id": "haven:brass_diya_lantern",
+        "packed_sha256": "1033423ce44392a5ddd50ad6f8d8caa419612527777b49fd97f7847b1b29a9fc",
         "name": "Brass Diya Lantern",
         "room": "Lighting",
         "category": "Table lamps",
@@ -6200,6 +6212,7 @@
       },
       {
         "id": "haven:brass_pan_01",
+        "packed_sha256": "b3ac378811afddcd11ada8efc29c5d951484202a42dd47f70f3f0a2bf834528c",
         "name": "Brass Pan 01",
         "room": "Kitchen",
         "category": "Kitchen tools",
@@ -6244,6 +6257,7 @@
       },
       {
         "id": "haven:brass_vase_01",
+        "packed_sha256": "e17751536f1207549b4044ca4ead45af851a88c404749e00e6566e96d53d0403",
         "name": "Brass Vase 01",
         "room": "Decor",
         "category": "Vases",
@@ -6288,6 +6302,7 @@
       },
       {
         "id": "haven:brass_vase_02",
+        "packed_sha256": "21524cfec5446d283ae6ef3afa5bf3a52bb74cd9aa371208773020ea76d74820",
         "name": "Brass Vase 02",
         "room": "Decor",
         "category": "Vases",
@@ -6332,6 +6347,7 @@
       },
       {
         "id": "haven:brass_vase_03",
+        "packed_sha256": "788642398870149458bb24e8f00c93deeedd4e9cd3f32407f10b85c5fe243b5f",
         "name": "Brass Vase 03",
         "room": "Decor",
         "category": "Vases",
@@ -6376,6 +6392,7 @@
       },
       {
         "id": "haven:brass_vase_04",
+        "packed_sha256": "0f76aad07cebc05735cde6059b77269057d4f3aae26bc4f078716aad898c7949",
         "name": "Brass Vase 04",
         "room": "Decor",
         "category": "Vases",
@@ -6420,6 +6437,7 @@
       },
       {
         "id": "haven:bronze_ray_statue",
+        "packed_sha256": "f961eff7524f9d0af600ff749397c34a1837952f48f544c3c714eb9a5de2faea",
         "name": "Bronze Ray Statue",
         "room": "Decor",
         "category": "Decorative objects",
@@ -6464,6 +6482,7 @@
       },
       {
         "id": "haven:bronze_shark_statue",
+        "packed_sha256": "5f9462986733b9d654679005810c92cd28bdb932de04da69698c7a8776b6e937",
         "name": "Bronze Shark Statue",
         "room": "Decor",
         "category": "Decorative objects",
@@ -6508,6 +6527,7 @@
       },
       {
         "id": "haven:bronze_whale_statue",
+        "packed_sha256": "49b4be1e849fafb02f0aeb54f8e601f7ab31002765f1eebc0143de682e34753c",
         "name": "Bronze Whale Statue",
         "room": "Decor",
         "category": "Decorative objects",
@@ -6552,6 +6572,7 @@
       },
       {
         "id": "haven:bull_head",
+        "packed_sha256": "472870aa293967d049212efd41aec76da2cc4f147f3eb0d6f866b69ec9549431",
         "name": "Bull Head",
         "room": "Decor",
         "category": "Decorative objects",
@@ -6596,6 +6617,7 @@
       },
       {
         "id": "haven:caged_hanging_light",
+        "packed_sha256": "6ec3e5a3fa88353c36ca73d9ea8b68b83a50fc014a4d53cfed398e8c7651f499",
         "name": "Caged Hanging Light",
         "room": "Lighting",
         "category": "Ceiling lights",
@@ -6646,6 +6668,7 @@
       },
       {
         "id": "haven:calathea_orbifolia_01",
+        "packed_sha256": "b416fadc936d475ea717cbc4463c6ae6f8487648281bbcc4e0dc31ec85e714f7",
         "name": "Calathea Orbifolia 01",
         "room": "Living room",
         "category": "Plants",
@@ -6690,6 +6713,7 @@
       },
       {
         "id": "haven:carved_wooden_elephant",
+        "packed_sha256": "29fbf9dd501bf5952c974706aa7e94c688696cab9f3b724a4542d7d45d913ac0",
         "name": "Carved Wooden Elephant",
         "room": "Decor",
         "category": "Decorative objects",
@@ -6734,6 +6758,7 @@
       },
       {
         "id": "haven:ceiling_fan",
+        "packed_sha256": "32f6eeaa0b207b7a5edf7ffbbadd39a23ccee1067f192d8b9d49d085e1e7a309",
         "name": "Ceiling Fan",
         "room": "Living room",
         "category": "Fans",
@@ -6790,6 +6815,7 @@
       },
       {
         "id": "haven:ceramic_pot",
+        "packed_sha256": "a8a360258c970c7a88b101d71b12d9c31902892eaf314b01224e01ed5da97ad0",
         "name": "Ceramic Pot",
         "room": "Kitchen",
         "category": "Kitchen tools",
@@ -6834,6 +6860,7 @@
       },
       {
         "id": "haven:ceramic_vase_01",
+        "packed_sha256": "4980b4ba69ab93655e3396dcbaae79d23f4441a0f93d4cc8e1b522ffa554b3df",
         "name": "Ceramic Vase 01",
         "room": "Decor",
         "category": "Vases",
@@ -6878,6 +6905,7 @@
       },
       {
         "id": "haven:ceramic_vase_02",
+        "packed_sha256": "730de9c0e232671c7644c0c4b62e04f0928e66a038b605f2b6c157b3b22c0bfd",
         "name": "Ceramic Vase 02",
         "room": "Decor",
         "category": "Vases",
@@ -6922,6 +6950,7 @@
       },
       {
         "id": "haven:ceramic_vase_03",
+        "packed_sha256": "7d116085511d0b6561e75da63d1d2d3fc5b1e1426ae279c3b4589dfcddbb2c43",
         "name": "Ceramic Vase 03",
         "room": "Decor",
         "category": "Vases",
@@ -6966,6 +6995,7 @@
       },
       {
         "id": "haven:ceramic_vase_04",
+        "packed_sha256": "3db5e4d9f076d1a083561ac1e8867551760100d1930bcdec3aba5aa799421b19",
         "name": "Ceramic Vase 04",
         "room": "Decor",
         "category": "Vases",
@@ -7010,6 +7040,7 @@
       },
       {
         "id": "haven:Chandelier_01",
+        "packed_sha256": "1f62fccdfddc01e86795d508b9ef691ad5ab7e118665350dd990a6b384955083",
         "name": "Chandelier 01",
         "room": "Lighting",
         "category": "Ceiling lights",
@@ -7054,6 +7085,7 @@
       },
       {
         "id": "haven:Chandelier_02",
+        "packed_sha256": "4d6ace3d3357ba44d413cf4caf66b032bfef8b101c55ad26f2c55537a0ea9b49",
         "name": "Chandelier 02",
         "room": "Lighting",
         "category": "Ceiling lights",
@@ -7098,6 +7130,7 @@
       },
       {
         "id": "haven:Chandelier_03",
+        "packed_sha256": "4e658116831dc3533dffceb26121971131d892b96cdade7dde0f21feade9b7e5",
         "name": "Chandelier 03",
         "room": "Lighting",
         "category": "Ceiling lights",
@@ -7148,6 +7181,7 @@
       },
       {
         "id": "haven:chess_set",
+        "packed_sha256": "99b412cb90b25faedc246112dc4abda298c7ba55f8a25fad1e20b9c6ad9ae718",
         "name": "Chess Set",
         "room": "Living room",
         "category": "Sports & play",
@@ -7228,6 +7262,7 @@
       },
       {
         "id": "haven:chinese_armchair",
+        "packed_sha256": "363263afe468424f53104d7b554c2d39514cd510dc392bf01c28fb33e18d0687",
         "name": "Chinese Armchair",
         "room": "Living room",
         "category": "Chairs",
@@ -7272,6 +7307,7 @@
       },
       {
         "id": "haven:chinese_cabinet",
+        "packed_sha256": "a1a9f360e82433dafba50f2f0239b7c22269d5f690f3dde21263c3f365b9f623",
         "name": "Chinese Cabinet",
         "room": "Living room",
         "category": "Shelves & storage",
@@ -7316,6 +7352,7 @@
       },
       {
         "id": "haven:chinese_chandelier",
+        "packed_sha256": "f2fbe791f7ace0de05140c9ddb1791d6d317dadd99b5542f3f3f4847ea42246d",
         "name": "Chinese Chandelier",
         "room": "Lighting",
         "category": "Ceiling lights",
@@ -7360,6 +7397,7 @@
       },
       {
         "id": "haven:chinese_commode",
+        "packed_sha256": "e9206caa252ef7901ed39965eab467c21dd79575360ed4e2520c644f7e4c4406",
         "name": "Chinese Commode",
         "room": "Living room",
         "category": "Shelves & storage",
@@ -7404,6 +7442,7 @@
       },
       {
         "id": "haven:chinese_console_table",
+        "packed_sha256": "77f7a3369cf36a9a2259b9c773eb8f084193e68e5a36ebfc144d713761da66c9",
         "name": "Chinese Console Table",
         "room": "Living room",
         "category": "Console tables",
@@ -7448,6 +7487,7 @@
       },
       {
         "id": "haven:chinese_screen_panels",
+        "packed_sha256": "17db68b4f9e66cfe4e16d4c87401725aad723016776727deebe3808d17e884ca",
         "name": "Chinese Screen Panels",
         "room": "Living room",
         "category": "Room dividers",
@@ -7492,6 +7532,7 @@
       },
       {
         "id": "haven:chinese_sofa",
+        "packed_sha256": "c2438109b586ee7b13fd81420acb190406a275ea5542bc8b2b98619de6c54413",
         "name": "Chinese Sofa",
         "room": "Living room",
         "category": "Sofas",
@@ -7536,6 +7577,7 @@
       },
       {
         "id": "haven:chinese_stool",
+        "packed_sha256": "4d122c8c56bce7d7a3821d2663a4557714f6daf5783a7460c59f66d403ed549d",
         "name": "Chinese Stool",
         "room": "Living room",
         "category": "Stools",
@@ -7580,6 +7622,7 @@
       },
       {
         "id": "haven:chinese_tea_table",
+        "packed_sha256": "040eaea1a217c0f7e83b9e8bfc4f7bf489bfe908b75091f79ae96fa90e337716",
         "name": "Chinese Tea Table",
         "room": "Living room",
         "category": "Coffee tables",
@@ -7624,6 +7667,7 @@
       },
       {
         "id": "haven:ClassicConsole_01",
+        "packed_sha256": "f539017677f3e51410033d5c9a63c274b730c9bb9375360643050b6a42318445",
         "name": "Classic Console 01",
         "room": "Living room",
         "category": "Console tables",
@@ -7668,6 +7712,7 @@
       },
       {
         "id": "haven:ClassicNightstand_01",
+        "packed_sha256": "2e45baeb999b0f62b4f58e29d3cf820b3ce39aba667e8b54dbace39e5a7fe4b2",
         "name": "Classic Nightstand 01",
         "room": "Bedroom",
         "category": "Side tables",
@@ -7712,6 +7757,7 @@
       },
       {
         "id": "haven:CoffeeCart_01",
+        "packed_sha256": "52f07aeee80133ebf0c55477ff18af00d98323955fab371917e92b56ac608df1",
         "name": "Coffee Cart 01",
         "room": "Kitchen",
         "category": "Carts & trolleys",
@@ -7774,6 +7820,7 @@
       },
       {
         "id": "haven:CoffeeTable_01",
+        "packed_sha256": "7d8612bee72cbeba2ac7688e7eddc5680ec2deeaa96e7893d5a74216ca207cc9",
         "name": "Coffee Table 01",
         "room": "Living room",
         "category": "Coffee tables",
@@ -7818,6 +7865,7 @@
       },
       {
         "id": "haven:concrete_cat_statue",
+        "packed_sha256": "8639bc8045ff18dbc41de2a25d64d37af15e0a9121bd506a12f2f02532596d51",
         "name": "Concrete Cat Statue",
         "room": "Decor",
         "category": "Decorative objects",
@@ -7862,6 +7910,7 @@
       },
       {
         "id": "haven:desk_lamp_arm_01",
+        "packed_sha256": "c25069d46b499ad61a4b96c3da10ca38a83527518de29cb7c0432278ea381c99",
         "name": "Desk Lamp Arm 01",
         "room": "Office",
         "category": "Table lamps",
@@ -7906,6 +7955,7 @@
       },
       {
         "id": "haven:dining_chair_02",
+        "packed_sha256": "ca4865d024add34f5700ce8f2aa9965cc13d452a2ff92c8d26621f7d8f39f4e1",
         "name": "Dining Chair 02",
         "room": "Dining room",
         "category": "Chairs",
@@ -7950,6 +8000,7 @@
       },
       {
         "id": "haven:dining_table",
+        "packed_sha256": "0ac08a7d4251c1fe4bd08c7a3ac268b5a9a107299c3e25e99cfff0738ccae0b1",
         "name": "Dining Table",
         "room": "Dining room",
         "category": "Tables",
@@ -7994,6 +8045,7 @@
       },
       {
         "id": "haven:drawer_cabinet",
+        "packed_sha256": "e9a68810935ceb0b8fccbdbf2ad252b75f3e692d2aabb933dfa71f955c47aec8",
         "name": "Drawer Cabinet",
         "room": "Living room",
         "category": "Shelves & storage",
@@ -8038,6 +8090,7 @@
       },
       {
         "id": "haven:electric_stove",
+        "packed_sha256": "d5c9be52f22534a843f1737055f922d78b430afc6b904c4300de054d3950dadd",
         "name": "Electric Stove",
         "room": "Kitchen",
         "category": "Appliances",
@@ -8088,6 +8141,7 @@
       },
       {
         "id": "haven:fancy_picture_frame_01",
+        "packed_sha256": "099994b1f61ef774708365a242dec0c3b53580a144b5e378a3a3a2761d818e82",
         "name": "Fancy Picture Frame 01",
         "room": "Decor",
         "category": "Art & mirrors",
@@ -8150,6 +8204,7 @@
       },
       {
         "id": "haven:fancy_picture_frame_02",
+        "packed_sha256": "ac7fa4b99dc2fb1920c42c3925dbc746424096b03d588ce9aad90dfdd562f0e0",
         "name": "Fancy Picture Frame 02",
         "room": "Decor",
         "category": "Art & mirrors",
@@ -8212,6 +8267,7 @@
       },
       {
         "id": "haven:folding_wooden_stool",
+        "packed_sha256": "ad7f52462828ef6483edb13995582a22c0e744c36335f7da8b3865ea8993be66",
         "name": "Folding Wooden Stool",
         "room": "Living room",
         "category": "Stools",
@@ -8256,6 +8312,7 @@
       },
       {
         "id": "haven:gallinera_chair",
+        "packed_sha256": "c678cc123cb3b2a6e287bfb945ba32e8916731d7d19f6ad89ae5a5e597840c5d",
         "name": "Gallinera Chair",
         "room": "Living room",
         "category": "Chairs",
@@ -8300,6 +8357,7 @@
       },
       {
         "id": "haven:gallinera_table",
+        "packed_sha256": "63f5f26ba893e9ae217ca88dff4df309121c3ea130de9d5945856ff51f9a87fd",
         "name": "Gallinera Table",
         "room": "Living room",
         "category": "Tables",
@@ -8344,6 +8402,7 @@
       },
       {
         "id": "haven:garden_gnome",
+        "packed_sha256": "d32ab4c0f661ababb14d9683f8de366945f572ba5279a2e2642a1feaf45980cb",
         "name": "Garden Gnome",
         "room": "Outdoors",
         "category": "Decorative objects",
@@ -8388,6 +8447,7 @@
       },
       {
         "id": "haven:GothicBed_01",
+        "packed_sha256": "2c29d42907b90e41a8806b657b8cd653886a06f9d5ea51fc652371edfb533a0c",
         "name": "Gothic Bed 01",
         "room": "Bedroom",
         "category": "Beds",
@@ -8432,6 +8492,7 @@
       },
       {
         "id": "haven:GothicCabinet_01",
+        "packed_sha256": "ccd108d7bf4aecc3886e43f72499a454061244ef16152c06586bbe10f61eaa71",
         "name": "Gothic Cabinet 01",
         "room": "Living room",
         "category": "Shelves & storage",
@@ -8476,6 +8537,7 @@
       },
       {
         "id": "haven:gothic_coffee_table",
+        "packed_sha256": "8085528786eab41def0405cf3c4429e35edc2cb2f1d15b3d0ce81015dac60918",
         "name": "Gothic Coffee Table",
         "room": "Living room",
         "category": "Coffee tables",
@@ -8520,6 +8582,7 @@
       },
       {
         "id": "haven:GothicCommode_01",
+        "packed_sha256": "5fcab79576889f78c634874d92c13d62e5f77643e26ad6183d9ae08a6dad6344",
         "name": "Gothic Commode 01",
         "room": "Living room",
         "category": "Shelves & storage",
@@ -8564,6 +8627,7 @@
       },
       {
         "id": "haven:gothic_statue",
+        "packed_sha256": "5e2f92621451d423643f325000de224f6113592c780dabd1c3656e2abddeb668",
         "name": "Gothic Statue",
         "room": "Decor",
         "category": "Decorative objects",
@@ -8608,6 +8672,7 @@
       },
       {
         "id": "haven:GreenChair_01",
+        "packed_sha256": "ed48177a1b5a3ae5e44b26637f260b14c9017e7763884344827a6ff3425ae660",
         "name": "Green Chair 01",
         "room": "Living room",
         "category": "Chairs",
@@ -8652,6 +8717,7 @@
       },
       {
         "id": "haven:hanging_industrial_lamp",
+        "packed_sha256": "4338d4d795b0762be704a86ede805fc8363749ecf634e1d5122605795d201dad",
         "name": "Hanging Industrial Lamp",
         "room": "Lighting",
         "category": "Ceiling lights",
@@ -8708,6 +8774,7 @@
       },
       {
         "id": "haven:hanging_picture_frame_01",
+        "packed_sha256": "5e16ff4753c195d7d20dfa1bdd1ba8f787c95e9987584927d3a70e41ed483d2d",
         "name": "Hanging Picture Frame 01",
         "room": "Decor",
         "category": "Art & mirrors",
@@ -8776,6 +8843,7 @@
       },
       {
         "id": "haven:hanging_picture_frame_02",
+        "packed_sha256": "3ba346372c21bfc4229cde82050201b34e40c094cd71950892e2095fa0e2780d",
         "name": "Hanging Picture Frame 02",
         "room": "Decor",
         "category": "Art & mirrors",
@@ -8838,6 +8906,7 @@
       },
       {
         "id": "haven:hanging_picture_frame_03",
+        "packed_sha256": "6ea7638fe85728c0c48b170d443eac3a3ac037c6975b92a74d0ea552bd0ad000",
         "name": "Hanging Picture Frame 03",
         "room": "Decor",
         "category": "Art & mirrors",
@@ -8912,6 +8981,7 @@
       },
       {
         "id": "haven:horse_head",
+        "packed_sha256": "080efc19b857cbcf1586fa846b98b3d96f694f0b8b63d5de8cba427d724f21c4",
         "name": "Horse Head",
         "room": "Decor",
         "category": "Decorative objects",
@@ -8956,6 +9026,7 @@
       },
       {
         "id": "haven:horse_statue_01",
+        "packed_sha256": "fa2fe38b15457de89d0678499368c8d35cd12b9de5ad930eda30f03fa20eba19",
         "name": "Horse Statue 01",
         "room": "Decor",
         "category": "Decorative objects",
@@ -9000,6 +9071,7 @@
       },
       {
         "id": "haven:industrial_caged_sconce",
+        "packed_sha256": "aac1db8dc2d50ec467e83189603037aef14f2fd8b2dd83d08519c7efcd96e9ae",
         "name": "Industrial Caged Sconce",
         "room": "Lighting",
         "category": "Wall lights",
@@ -9050,6 +9122,7 @@
       },
       {
         "id": "haven:industrial_coffee_table",
+        "packed_sha256": "d0eaa51d05ddc9e0e01cecb15945b0e9b68c1c05015edea2329b51c0de41c7f5",
         "name": "Industrial Coffee Table",
         "room": "Living room",
         "category": "Coffee tables",
@@ -9094,6 +9167,7 @@
       },
       {
         "id": "haven:industrial_pipe_lamp",
+        "packed_sha256": "bf3e309e77c3e19b0c28973c8b429b1993066c306ed38b30033461ccc1d8bb27",
         "name": "Industrial Pipe Lamp",
         "room": "Lighting",
         "category": "Table lamps",
@@ -9144,6 +9218,7 @@
       },
       {
         "id": "haven:industrial_wall_lamp",
+        "packed_sha256": "3dfe4d31ebda0d5cbc2a8377116feab07b8848d903fdf0c67299d793a8648eea",
         "name": "Industrial Wall Lamp",
         "room": "Lighting",
         "category": "Wall lights",
@@ -9212,6 +9287,7 @@
       },
       {
         "id": "haven:industrial_wall_sconce",
+        "packed_sha256": "79a19661d3574491fe75e1366d43928204c9f6e6a36d947ca827e071380a58da",
         "name": "Industrial Wall Sconce",
         "room": "Lighting",
         "category": "Wall lights",
@@ -9268,6 +9344,7 @@
       },
       {
         "id": "haven:jug_01",
+        "packed_sha256": "a321126f504acc1e95b224fa8b62d6918a97f669b8e2d6cc5e3f2651df964d63",
         "name": "Jug 01",
         "room": "Kitchen",
         "category": "Tableware",
@@ -9312,6 +9389,7 @@
       },
       {
         "id": "haven:lambis_shell",
+        "packed_sha256": "1900b8b10084cf552278b9bc864717fa8a2251f760e1e2c9e53b90c051b0dc6d",
         "name": "Lambis Shell",
         "room": "Decor",
         "category": "Decorative objects",
@@ -9356,6 +9434,7 @@
       },
       {
         "id": "haven:Lantern_01",
+        "packed_sha256": "4dd9ad9420961e712df4aa8108ebd1680081dae89308601cb6eacad258c4cf0b",
         "name": "Lantern 01",
         "room": "Lighting",
         "category": "Lanterns",
@@ -9406,6 +9485,7 @@
       },
       {
         "id": "haven:lantern_chandelier_01",
+        "packed_sha256": "ce5f644fb063fda73e281dc60a8989ea3f37e8665dbacd30ddb8e9484c805bc1",
         "name": "Lantern Chandelier 01",
         "room": "Lighting",
         "category": "Ceiling lights",
@@ -9474,6 +9554,7 @@
       },
       {
         "id": "haven:lion_head",
+        "packed_sha256": "3a2fdb1898811ecf1bde70bf3efc967b7aac878d711ee67d78334f9b6f883888",
         "name": "Lion Head",
         "room": "Decor",
         "category": "Decorative objects",
@@ -9518,6 +9599,7 @@
       },
       {
         "id": "haven:mantel_clock_01",
+        "packed_sha256": "4e3639297ae09b222da9b5a7f46ec00cd32d0dc52d16dad2f95d776caf63bd5e",
         "name": "Mantel Clock 01",
         "room": "Decor",
         "category": "Clocks",
@@ -9568,6 +9650,7 @@
       },
       {
         "id": "haven:marble_bust_01",
+        "packed_sha256": "f37f7c6946dfdcf5f799fe349cb7fc1a4b5acc87dc5e9b103d3346750d0098a8",
         "name": "Marble Bust 01",
         "room": "Decor",
         "category": "Decorative objects",
@@ -9612,6 +9695,7 @@
       },
       {
         "id": "haven:metal_office_desk",
+        "packed_sha256": "a434528ecbdcb9d14d12d6904e77ead3131d30ba4e97d5f7f4e515157ed47fb1",
         "name": "Metal Office Desk",
         "room": "Office",
         "category": "Desks",
@@ -9656,6 +9740,7 @@
       },
       {
         "id": "haven:metal_stool_01",
+        "packed_sha256": "1879c82d844bcaaa4f7dfac53d90f12e536b2bb01e0dc22984767642953c5be6",
         "name": "Metal Stool 01",
         "room": "Living room",
         "category": "Stools",
@@ -9700,6 +9785,7 @@
       },
       {
         "id": "haven:metal_stool_02",
+        "packed_sha256": "c6b0e55571ca54c49291cd4ff2e2c26d88895667866f6e7aeb6f65b04814b767",
         "name": "Metal Stool 02",
         "room": "Living room",
         "category": "Stools",
@@ -9744,6 +9830,7 @@
       },
       {
         "id": "haven:metal_stool_03",
+        "packed_sha256": "ba05ba2fc3cd7e010091137797ad644cd1fe2474d106175909b6fc95a29e810c",
         "name": "Metal Stool 03",
         "room": "Living room",
         "category": "Stools",
@@ -9788,6 +9875,7 @@
       },
       {
         "id": "haven:mid_century_lounge_chair",
+        "packed_sha256": "a81de5ab21a9c3657d66b41848f5b8e3b62c3c078b64ac420fb6d85d7cf99f82",
         "name": "Mid Century Lounge Chair",
         "room": "Living room",
         "category": "Chairs",
@@ -9832,6 +9920,7 @@
       },
       {
         "id": "haven:modern_ceiling_lamp_01",
+        "packed_sha256": "9903138bb02e617042c3dcba3d53cd3b93b5e973faddc5d8b880fb5d5459ed4e",
         "name": "Modern Ceiling Lamp 01",
         "room": "Lighting",
         "category": "Ceiling lights",
@@ -9876,6 +9965,7 @@
       },
       {
         "id": "haven:modern_coffee_table_01",
+        "packed_sha256": "b880c50fa1563a5ec75492ef7e01f358b81158527a1fd5824a2a44491db441e3",
         "name": "Modern Coffee Table 01",
         "room": "Living room",
         "category": "Coffee tables",
@@ -9920,6 +10010,7 @@
       },
       {
         "id": "haven:modern_coffee_table_02",
+        "packed_sha256": "c28067af0f6aacfc895b081f07fb103072f65031f10346a94d496435fa04ab34",
         "name": "Modern Coffee Table 02",
         "room": "Living room",
         "category": "Coffee tables",
@@ -9982,6 +10073,7 @@
       },
       {
         "id": "haven:modern_wooden_cabinet",
+        "packed_sha256": "5a32c815a9b14eb73a2aacd34b83b18c9d5236ee644903738e545671e8323620",
         "name": "Modern Wooden Cabinet",
         "room": "Living room",
         "category": "Shelves & storage",
@@ -10026,6 +10118,7 @@
       },
       {
         "id": "haven:mounted_fluorescent_lights",
+        "packed_sha256": "1e4d939acea8a6e9e15b2965e13961aa0f122eb13ac47275b82007eefdd8e5f8",
         "name": "Mounted Fluorescent Lights",
         "room": "Lighting",
         "category": "Ceiling lights",
@@ -10076,6 +10169,7 @@
       },
       {
         "id": "haven:old_bed_frame",
+        "packed_sha256": "99696b9788a2243f8ebf09a2b0c2bd943380434624726b31ab7b41be0951298b",
         "name": "Old Bed Frame",
         "room": "Bedroom",
         "category": "Beds",
@@ -10120,6 +10214,7 @@
       },
       {
         "id": "haven:ornate_mirror_01",
+        "packed_sha256": "e02e9ca71c52d7146e712afc94cec889764acdfbc2dc714bf341cd49b1a04f83",
         "name": "Ornate Mirror 01",
         "room": "Decor",
         "category": "Art & mirrors",
@@ -10164,6 +10259,7 @@
       },
       {
         "id": "haven:Ottoman_01",
+        "packed_sha256": "56419948318a46e107b04f4abfffe312606e8987096307ac11c1ea1296ab0a89",
         "name": "Ottoman 01",
         "room": "Living room",
         "category": "Ottomans",
@@ -10208,6 +10304,7 @@
       },
       {
         "id": "haven:outdoor_table_chair_set_01",
+        "packed_sha256": "935ae7dff3a5a2adefc76ecb9c0a39b7dd583aa2f298b745d4d409be1fb2044d",
         "name": "Outdoor Table Chair Set 01",
         "room": "Outdoors",
         "category": "Outdoor seating",
@@ -10270,6 +10367,7 @@
       },
       {
         "id": "haven:pachira_aquatica_01",
+        "packed_sha256": "ae0789746c3099a38a1903d9437ea1f628cceb907fcc34efe4ede24c8db08e61",
         "name": "Money trees · grouped set",
         "room": "Living room",
         "category": "Plants",
@@ -10332,6 +10430,7 @@
       },
       {
         "id": "haven:painted_wooden_bench",
+        "packed_sha256": "ab899c308e06fda2e84383ae08f0e2aab9cfd02f70ffcb2f06ddbb80369f2b7c",
         "name": "Painted Wooden Bench",
         "room": "Outdoors",
         "category": "Benches",
@@ -10376,6 +10475,7 @@
       },
       {
         "id": "haven:painted_wooden_cabinet",
+        "packed_sha256": "2eda14388e8a5fe49aa19f955f35dab6681e5e5bdea3df13a7fc9f726a133e9c",
         "name": "Painted Wooden Cabinet",
         "room": "Living room",
         "category": "Shelves & storage",
@@ -10420,6 +10520,7 @@
       },
       {
         "id": "haven:painted_wooden_cabinet_02",
+        "packed_sha256": "f68070f979f5379d4076481d168c4d409f32c7af35b0df3f63806f95bd8f55d0",
         "name": "Painted Wooden Cabinet 02",
         "room": "Living room",
         "category": "Shelves & storage",
@@ -10464,6 +10565,7 @@
       },
       {
         "id": "haven:painted_wooden_chair_01",
+        "packed_sha256": "9cf65cf25c7292081185bdd4d52f41b77c513b32fc7ef142cab7da059da3c56f",
         "name": "Painted Wooden Chair 01",
         "room": "Living room",
         "category": "Chairs",
@@ -10508,6 +10610,7 @@
       },
       {
         "id": "haven:painted_wooden_chair_02",
+        "packed_sha256": "d842ff89f09f7b3135433655a37026a473c303eda885b1c0f808a88c6b9c94d9",
         "name": "Painted Wooden Chair 02",
         "room": "Living room",
         "category": "Chairs",
@@ -10552,6 +10655,7 @@
       },
       {
         "id": "haven:painted_wooden_nightstand",
+        "packed_sha256": "a31d1fae247e1db7a2749a2c4dd01898f02e3bc79418477f8414f6080a24c39d",
         "name": "Painted Wooden Nightstand",
         "room": "Bedroom",
         "category": "Side tables",
@@ -10596,6 +10700,7 @@
       },
       {
         "id": "haven:painted_wooden_shelves",
+        "packed_sha256": "bc2ef2760734cfef281638d31f3442149850550f92d82cbb96518f9d433dba9b",
         "name": "Painted Wooden Shelves",
         "room": "Living room",
         "category": "Shelves & storage",
@@ -10640,6 +10745,7 @@
       },
       {
         "id": "haven:painted_wooden_sofa",
+        "packed_sha256": "75c0e78efbbb25e79211b5416221442c8133a37ecc80cc2d92caed39e29ea6d4",
         "name": "Painted Wooden Sofa",
         "room": "Living room",
         "category": "Sofas",
@@ -10684,6 +10790,7 @@
       },
       {
         "id": "haven:painted_wooden_stool",
+        "packed_sha256": "e8df065bb1a3f2e11deab292ac8b56723418aaaa6af8475233532f3a63c79c79",
         "name": "Painted Wooden Stool",
         "room": "Living room",
         "category": "Stools",
@@ -10728,6 +10835,7 @@
       },
       {
         "id": "haven:painted_wooden_table",
+        "packed_sha256": "7db0de2d4e5908c002d684bd39b2c2de7c758329f4c2cd58ea4e3e6e8c9dce47",
         "name": "Painted Wooden Table",
         "room": "Living room",
         "category": "Tables",
@@ -10772,6 +10880,7 @@
       },
       {
         "id": "haven:planter_box_01",
+        "packed_sha256": "23405da0ac2f66a9136261f162a174ea3cb4c16c0a93db9cb27128e58080d099",
         "name": "Planter Box 01",
         "room": "Outdoors",
         "category": "Planters",
@@ -10816,6 +10925,7 @@
       },
       {
         "id": "haven:planter_box_02",
+        "packed_sha256": "135647fc44789b5e3863456dba18b488e7dfec727583a149cff2634c9309813a",
         "name": "Planter Box 02",
         "room": "Outdoors",
         "category": "Planters",
@@ -10860,6 +10970,7 @@
       },
       {
         "id": "haven:planter_box_03",
+        "packed_sha256": "7b7218c49e484ada89930fd00bc2536d7a93e5984589b94bbcf7e7f7d7e1063b",
         "name": "Planter Box 03",
         "room": "Outdoors",
         "category": "Planters",
@@ -10904,6 +11015,7 @@
       },
       {
         "id": "haven:planter_pot_clay",
+        "packed_sha256": "aaed3c21b6d613aefc3d109b70254688c2f670a6a5b21bfb76a203629abe0d7b",
         "name": "Planter Pot Clay",
         "room": "Decor",
         "category": "Planters",
@@ -10948,6 +11060,7 @@
       },
       {
         "id": "haven:plastic_monobloc_chair_01",
+        "packed_sha256": "409f7861cbc0f37f0a4b384b3a1260af58fc63651786a56a136cc46899ad7049",
         "name": "Plastic Monobloc Chair 01",
         "room": "Living room",
         "category": "Chairs",
@@ -10992,6 +11105,7 @@
       },
       {
         "id": "haven:pot_enamel_01",
+        "packed_sha256": "19738c2d06bc4864b4144ddc62e0fbf1d2ea1df60292d210e3b9ea0fa0ab3b67",
         "name": "Pot Enamel 01",
         "room": "Kitchen",
         "category": "Kitchen tools",
@@ -11036,6 +11150,7 @@
       },
       {
         "id": "haven:potted_plant_02",
+        "packed_sha256": "27f28e77bde603f36aef919b435bf12cbd2c88684412d90e4a36846b93b3300e",
         "name": "Potted Plant 02",
         "room": "Living room",
         "category": "Plants",
@@ -11098,6 +11213,7 @@
       },
       {
         "id": "haven:potted_plant_04",
+        "packed_sha256": "0683b3276ef44af7f3461d0aa1b457f655be2a99f59d41b9ea497654918e4c6c",
         "name": "Potted Plant 04",
         "room": "Living room",
         "category": "Plants",
@@ -11142,6 +11258,7 @@
       },
       {
         "id": "haven:pull_chain_light_socket",
+        "packed_sha256": "75d0879430296655b012965f526352dc9dc7809764e323b3cc75f5f97ee1386c",
         "name": "Pull Chain Light Socket",
         "room": "Lighting",
         "category": "Electrical fittings",
@@ -11186,6 +11303,7 @@
       },
       {
         "id": "haven:Rockingchair_01",
+        "packed_sha256": "c8046a96a62f08b0b55a5ed4f644ba1ca60c4229f29cf2a23bc36af5b1cd5bad",
         "name": "Rockingchair 01",
         "room": "Living room",
         "category": "Chairs",
@@ -11230,6 +11348,7 @@
       },
       {
         "id": "haven:round_wooden_table_01",
+        "packed_sha256": "c348a0d6c35b992103fdb0cf8d10fdb985d9dcd451d735cd0459b6a0a3dd422f",
         "name": "Round Wooden Table 01",
         "room": "Living room",
         "category": "Tables",
@@ -11274,6 +11393,7 @@
       },
       {
         "id": "haven:round_wooden_table_02",
+        "packed_sha256": "c19358d1fa3998fc74d479ab9455559c07d3a0b2c8cd137b0912e418f92ac5a7",
         "name": "Round Wooden Table 02",
         "room": "Living room",
         "category": "Tables",
@@ -11318,6 +11438,7 @@
       },
       {
         "id": "haven:SchoolChair_01",
+        "packed_sha256": "a671ccf0a31091195de28dfb1131932f8a3fd06da756887f59e57c051e6dee96",
         "name": "School Chair 01",
         "room": "Office",
         "category": "Chairs",
@@ -11362,6 +11483,7 @@
       },
       {
         "id": "haven:SchoolDesk_01",
+        "packed_sha256": "73142f118f95989af78517eb10617c2fe62f82defc9db8c40f3e8c7f747515db",
         "name": "School Desk 01",
         "room": "Office",
         "category": "Desks",
@@ -11406,6 +11528,7 @@
       },
       {
         "id": "haven:security_light",
+        "packed_sha256": "04cd1b244018e4cf243c599bc900675465503673e872408ab00798efa7aa1d92",
         "name": "Security Light",
         "room": "Lighting",
         "category": "Outdoor lighting",
@@ -11456,6 +11579,7 @@
       },
       {
         "id": "haven:Shelf_01",
+        "packed_sha256": "c1c38713b41ece32059d155acb95a7dbdd213a0e7bb70a24404287b8dec5284e",
         "name": "Shelf 01",
         "room": "Living room",
         "category": "Shelves & storage",
@@ -11500,6 +11624,7 @@
       },
       {
         "id": "haven:side_table_tall_01",
+        "packed_sha256": "069571066f23d97f657741f2d963d5303f707f8ee8f2abd8dcd0f3c39f22f700",
         "name": "Side Table Tall 01",
         "room": "Living room",
         "category": "Side tables",
@@ -11544,6 +11669,7 @@
       },
       {
         "id": "haven:small_wooden_table_01",
+        "packed_sha256": "17a8c8b0f78e0208247084824cd11c6de7f90206e6a805326d53446c4023fcf5",
         "name": "Small Wooden Table 01",
         "room": "Living room",
         "category": "Side tables",
@@ -11588,6 +11714,7 @@
       },
       {
         "id": "haven:Sofa_01",
+        "packed_sha256": "36eed96397d9fe55e3b111bfda0dbfb5732043cfa5b843f776e06520afa94931",
         "name": "Sofa 01",
         "room": "Living room",
         "category": "Sofas",
@@ -11632,6 +11759,7 @@
       },
       {
         "id": "haven:sofa_02",
+        "packed_sha256": "9074ad7f06990b365d688b250f2c40f95cd917d0a3a5f73d928b0778c2e06894",
         "name": "Sofa 02",
         "room": "Living room",
         "category": "Sofas",
@@ -11676,6 +11804,7 @@
       },
       {
         "id": "haven:sofa_03",
+        "packed_sha256": "dc66e2f30980a6650680c60e887621519476654a05ce32e3150f0e5bd83c7a49",
         "name": "Sofa 03",
         "room": "Living room",
         "category": "Sofas",
@@ -11726,6 +11855,7 @@
       },
       {
         "id": "haven:standing_picture_frame_01",
+        "packed_sha256": "3313b24e8829a41ad64d58fdce28e54d9bf98d20cb042fc14e574fd2510e709f",
         "name": "Standing Picture Frame 01",
         "room": "Decor",
         "category": "Decorative objects",
@@ -11806,6 +11936,7 @@
       },
       {
         "id": "haven:standing_picture_frame_02",
+        "packed_sha256": "c7c6c3e24e23d109c71f8ccd8ceb8b8f6be145a8838ddec25c29b3ae3b5b4f8a",
         "name": "Standing Picture Frame 02",
         "room": "Decor",
         "category": "Decorative objects",
@@ -11880,6 +12011,7 @@
       },
       {
         "id": "haven:steel_frame_shelves_02",
+        "packed_sha256": "d7be9dac1a98147290c755090946e70f987ab76e52c3bfa18777a3afd89ec134",
         "name": "Steel Frame Shelves 02",
         "room": "Living room",
         "category": "Shelves & storage",
@@ -11924,6 +12056,7 @@
       },
       {
         "id": "haven:steel_frame_shelves_03",
+        "packed_sha256": "fd0c21c3f6d7b94527ed973a50d8d73bf6704a67c5b5830028f2732c7967516c",
         "name": "Steel Frame Shelves 03",
         "room": "Living room",
         "category": "Shelves & storage",
@@ -11986,6 +12119,7 @@
       },
       {
         "id": "haven:stone_fire_pit",
+        "packed_sha256": "cc12848c6654d14341cee86ed732596fd65671102904d3652c820d8cb5042257",
         "name": "Stone Fire Pit",
         "room": "Outdoors",
         "category": "Fire pits",
@@ -12030,6 +12164,7 @@
       },
       {
         "id": "haven:tea_set_01",
+        "packed_sha256": "f47a27753afbc37674f75ccbca413b515347937bfcff7ccd45910f89b844d753",
         "name": "Tea Set 01",
         "room": "Kitchen",
         "category": "Tableware",
@@ -12074,6 +12209,7 @@
       },
       {
         "id": "haven:Television_01",
+        "packed_sha256": "1ba60510978e51bf86fca32717fec085bdcee503ea87dc9c666f7160dc80d349",
         "name": "Television 01",
         "room": "Living room",
         "category": "Media & electronics",
@@ -12118,6 +12254,7 @@
       },
       {
         "id": "haven:television_02",
+        "packed_sha256": "e29120d0b0ab11439945d3ba826081b4c54808a0b76a1bbc9013f5b7efe95415",
         "name": "Television 02",
         "room": "Living room",
         "category": "Media & electronics",
@@ -12162,6 +12299,7 @@
       },
       {
         "id": "haven:throw_pillows_01",
+        "packed_sha256": "e2cbbead7b3bf3ee967b14553a7d78fc70965f43b95d16a7f4aa6ce9383d1230",
         "name": "Throw Pillows 01",
         "room": "Living room",
         "category": "Rugs & textiles",
@@ -12206,6 +12344,7 @@
       },
       {
         "id": "haven:vintage_cabinet_01",
+        "packed_sha256": "ce734974a6e21c4194a782880555c066ce71cf6cc6b2ab1b6bd050dc12bfb666",
         "name": "Vintage Cabinet 01",
         "room": "Living room",
         "category": "Shelves & storage",
@@ -12274,6 +12413,7 @@
       },
       {
         "id": "haven:vintage_day_bed",
+        "packed_sha256": "db5a9cb38524172b992f53417bc56e76eaaf136c84dd44378170e15c382083b3",
         "name": "Vintage Day Bed",
         "room": "Bedroom",
         "category": "Beds",
@@ -12318,6 +12458,7 @@
       },
       {
         "id": "haven:vintage_electric_kettle",
+        "packed_sha256": "16449c9357d81182988092851500fbc9ea7516e47e5f855ed74bd15813ab5640",
         "name": "Vintage Electric Kettle",
         "room": "Kitchen",
         "category": "Appliances",
@@ -12368,6 +12509,7 @@
       },
       {
         "id": "haven:vintage_grandfather_clock_01",
+        "packed_sha256": "a18dde1bebf449c21d7b1bcde20137cd6a19d74a20af1ac58f8a5b1a41c053ff",
         "name": "Vintage Grandfather Clock 01",
         "room": "Decor",
         "category": "Clocks",
@@ -12418,6 +12560,7 @@
       },
       {
         "id": "haven:vintage_microwave",
+        "packed_sha256": "b1a100525a9c921e0f7045549eda1d3f33ccfcba8ee0c23b0490270fd72c8cac",
         "name": "Vintage Microwave",
         "room": "Kitchen",
         "category": "Appliances",
@@ -12468,6 +12611,7 @@
       },
       {
         "id": "haven:vintage_oil_lamp",
+        "packed_sha256": "7ae4b887ca4bbd62827a9ac8d33760d369204d48bd9992ce0450eaa691374d30",
         "name": "Vintage Oil Lamp",
         "room": "Lighting",
         "category": "Table lamps",
@@ -12542,6 +12686,7 @@
       },
       {
         "id": "haven:vintage_telephone_wall_clock",
+        "packed_sha256": "321ae605736b7b05a0e46d3e3640b42a3d71940416a77e35c8a4d93615f85723",
         "name": "Vintage Telephone Wall Clock",
         "room": "Decor",
         "category": "Clocks",
@@ -12592,6 +12737,7 @@
       },
       {
         "id": "haven:vintage_wooden_drawer_01",
+        "packed_sha256": "99c973e930fafa2ee2476a77f31d166fe3d2646439edf52a56c7e332e756a1e0",
         "name": "Vintage Wooden Drawer 01",
         "room": "Living room",
         "category": "Shelves & storage",
@@ -12636,6 +12782,7 @@
       },
       {
         "id": "haven:wall_clock",
+        "packed_sha256": "d469f3a2326d1ca0005a3d93342cc649b6202148c95d5ac87bba93eb7adb9d2b",
         "name": "Wall Clock",
         "room": "Decor",
         "category": "Clocks",
@@ -12686,6 +12833,7 @@
       },
       {
         "id": "haven:wicker_basket_01",
+        "packed_sha256": "0eb509a7bb70173a67f8dd5c6f5cbccebb4b6afb6d78a4bbc33ca6f9ab2978fd",
         "name": "Wicker Basket 01",
         "room": "Living room",
         "category": "Shelves & storage",
@@ -12730,6 +12878,7 @@
       },
       {
         "id": "haven:wicker_basket_02",
+        "packed_sha256": "d16d1aba857436a64853bf8f1c23e5ac1ed0a62d7415c585fcfb6743dbb5d99d",
         "name": "Wicker Basket 02",
         "room": "Living room",
         "category": "Shelves & storage",
@@ -12774,6 +12923,7 @@
       },
       {
         "id": "haven:wine_bottles_01",
+        "packed_sha256": "0623c37b4f071b7b8d212970aedc669cffd4b49dd6ea7ccf1886752becf35f5f",
         "name": "Wine Bottles 01",
         "room": "Kitchen",
         "category": "Food & drink",
@@ -12878,6 +13028,7 @@
       },
       {
         "id": "haven:wooden_bookshelf_worn",
+        "packed_sha256": "dcfdc64a31dc1cece49c174e6d1a38af25474950ae2e61a35d90d5738d1890eb",
         "name": "Wooden Bookshelf Worn",
         "room": "Living room",
         "category": "Shelves & storage",
@@ -12922,6 +13073,7 @@
       },
       {
         "id": "haven:wooden_bowl_01",
+        "packed_sha256": "2dec649a4aceca244cd43cb0f9ff7f8fd50211a89e65d47fff8f71c6ea3e410f",
         "name": "Wooden Bowl 01",
         "room": "Kitchen",
         "category": "Tableware",
@@ -12966,6 +13118,7 @@
       },
       {
         "id": "haven:wooden_bowl_02",
+        "packed_sha256": "c2a0f2fd2da417daa73ad81123765e44b6d32506e99f895cf1330e35ac448af2",
         "name": "Wooden Bowl 02",
         "room": "Kitchen",
         "category": "Tableware",
@@ -13010,6 +13163,7 @@
       },
       {
         "id": "haven:wooden_candlestick",
+        "packed_sha256": "d053d327d5173f740b6bfd500f1eceaabb10d3a04ad896c40c83aefb03792b6e",
         "name": "Wooden Candlestick",
         "room": "Lighting",
         "category": "Candles",
@@ -13054,6 +13208,7 @@
       },
       {
         "id": "haven:WoodenChair_01",
+        "packed_sha256": "4b7b2225f7796f8c428f238931fbe42774cd9c7622115d7dd95a992f0c0f001d",
         "name": "Wooden Chair 01",
         "room": "Living room",
         "category": "Chairs",
@@ -13098,6 +13253,7 @@
       },
       {
         "id": "haven:wooden_cutting_board",
+        "packed_sha256": "66f2c9778cd17cc952838b6d4224ec60feeaaa16fd2ad4d18ebfae3ac3a3e95a",
         "name": "Wooden Cutting Board",
         "room": "Kitchen",
         "category": "Kitchen tools",
@@ -13142,6 +13298,7 @@
       },
       {
         "id": "haven:wooden_display_shelves_01",
+        "packed_sha256": "112f8d0eeccb47084e6752858fc55acd591c893911064bd338a5bac3ce11a49d",
         "name": "Wooden Display Shelves 01",
         "room": "Living room",
         "category": "Shelves & storage",
@@ -13186,6 +13343,7 @@
       },
       {
         "id": "haven:wooden_lantern_01",
+        "packed_sha256": "46d4568f588362ca76b0344841735772a41a058554d14c580d71a0d1ffdc65c6",
         "name": "Wooden Lantern 01",
         "room": "Lighting",
         "category": "Lanterns",
@@ -13248,6 +13406,7 @@
       },
       {
         "id": "haven:wooden_picnic_table",
+        "packed_sha256": "fe90966177d166f24984c516f430f907ea736c53742a3b13cc7ebb40154e2018",
         "name": "Wooden Picnic Table",
         "room": "Outdoors",
         "category": "Tables",
@@ -13310,6 +13469,7 @@
       },
       {
         "id": "haven:wooden_spoon",
+        "packed_sha256": "ea5d58b6c2abc7a7905ae167fd3a920cd2f76a6c7154c9f3cf46702a47e9e7e9",
         "name": "Wooden Spoon",
         "room": "Kitchen",
         "category": "Kitchen tools",
@@ -13354,6 +13514,7 @@
       },
       {
         "id": "haven:wooden_stool_01",
+        "packed_sha256": "694e9d7f289017514871ec0de42e953a89a76401f907e178a295828b144b1323",
         "name": "Wooden Stool 01",
         "room": "Living room",
         "category": "Stools",
@@ -13398,6 +13559,7 @@
       },
       {
         "id": "haven:wooden_stool_02",
+        "packed_sha256": "7774e0a2ddf3d3edb2e2d5999bf74622714963557ee1b3ec48294837fdd6b35a",
         "name": "Wooden Stool 02",
         "room": "Living room",
         "category": "Stools",
@@ -13442,6 +13604,7 @@
       },
       {
         "id": "haven:WoodenTable_01",
+        "packed_sha256": "66ae5cab5b0fab8f7d39c68b99ba72e68d375b9bddbaa068bbfba583eaa51577",
         "name": "Wooden Table 01",
         "room": "Living room",
         "category": "Coffee tables",
@@ -13486,6 +13649,7 @@
       },
       {
         "id": "haven:wooden_table_02",
+        "packed_sha256": "cb8e4b08dab3419e03ace844b6dcee57c5132c7b3562aa1ad1943ada6143de19",
         "name": "Wooden Table 02",
         "room": "Living room",
         "category": "Tables",
@@ -13530,6 +13694,7 @@
       },
       {
         "id": "haven:WoodenTable_02",
+        "packed_sha256": "bbac689cda6d519078b7be61bffe057e25db0a45d599c5eb43118e6e401e978d",
         "name": "Wooden Table 02",
         "room": "Living room",
         "category": "Side tables",
@@ -13574,6 +13739,7 @@
       },
       {
         "id": "haven:WoodenTable_03",
+        "packed_sha256": "4e2660b78468c9273abd81c53d4dd453db0e710b3c24470de173a59e1dbce3df",
         "name": "Wooden Table 03",
         "room": "Living room",
         "category": "Shelves & storage",
@@ -13618,6 +13784,7 @@
       },
       {
         "id": "haven:worn_metal_rack",
+        "packed_sha256": "e96765d0f06aae8c862736d3223cbe285f1b4b060b3adb2fb702bbdc29db65a0",
         "name": "Worn Metal Rack",
         "room": "Living room",
         "category": "Shelves & storage",

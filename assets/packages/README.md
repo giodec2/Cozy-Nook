@@ -10,10 +10,10 @@ The Scopia collection contains 500 models by Scopia Visual Interfaces Systems, i
 
 ## Contributing a package
 
-Add a collection to [index.json](index.json) and its JPEG previews to [thumbnails.zip](thumbnails.zip). The Poly Haven entry shows the complete schema. A community collection can use a single HTTPS GLB per piece.
+Add a collection to [index.json](index.json) and its JPEG previews to [thumbnails.zip](https://github.com/giodec2/Cozy-Nook/blob/main/assets/packages/thumbnails.zip). The Poly Haven entry shows the complete schema. A community collection can use a single HTTPS GLB per piece.
 
 1. Choose a versioned package key and a persistent furniture ID for each piece, such as `studio:oak-chair`. Saved plans reference this ID. Use distinct IDs for different furniture and preserve the ID of an existing piece across compatible revisions.
 2. Record the collection name, description, creator, source URL and licence URL. For each item, provide the room, category, creator and dimensions in metres in width, depth, height order. Use the existing room and item-type labels from the index. Use the room `Windows`, `Doors` or `Structure` for models that belong under Build.
-3. List the model first in `files`, with its HTTPS URL, filename in `path`, exact byte count and SHA-256 digest. A self-contained GLB needs just that entry. A static glTF can instead declare one binary buffer and its PNG or JPEG textures. The sidecar paths must match their URIs in the glTF. Host the files at stable URLs and check the licence permits distribution.
+3. List the model first in `files`, with its HTTPS URL, filename in `path`, exact byte count and SHA-256 digest. A self-contained GLB needs just that entry. A static glTF can instead declare one binary buffer and its PNG or JPEG textures. The sidecar paths must match their URIs in the glTF. For a multi-file glTF also record the SHA-256 digest of the final assembled GLB in `packed_sha256`. The loader checks this digest on import, offline load and re-export. Single-file GLBs reuse the source digest. Host the files at stable URLs and check the licence permits distribution.
 4. Use a JPEG for the cover and each piece. A preview key such as `studio:oak-chair` resolves to `studio/oak-chair.jpg` inside the ZIP. Render a cover from the actual pieces in the pack.
 5. Run `cargo test --locked`. The opt-in `cargo test --locked live_package_install_and_offline_restore -- --ignored` also downloads the collections and checks the installed meshes. No online registry service is required.

@@ -79,6 +79,65 @@ impl Ray {
         let t = ac.dot(q) / det;
         (v >= 0. && u + v <= 1. && t >= 0.).then_some(t)
     }
+    /// Intersect the uncut host, including the opening, so a drop on an
+    /// existing window reports the collision rather than hitting the far wall.
+    pub fn wall_target(&self, project: &Project) -> Option<Point> {
+        self.first_wall(project).map(|(_, point)| point)
+    }
+
+    fn first_wall(&self, project: &Project) -> Option<(f32, Point)> {
+        project
+            .walls
+            .iter()
+            .filter_map(|w| {
+                let d = w.b - w.a;
+                let ray = self.local(Mat4::from_rotation_translation(
+                    Quat::from_rotation_y(-d.y.atan2(d.x) as f32),
+                    Vec3::new(w.a.x as f32, 0., w.a.y as f32),
+                ));
+                let half = w.thickness as f32 * 0.5;
+                let t = ray.bounds(
+                    Vec3::new(0., 0., -half),
+                    Vec3::new(w.length() as f32, w.height as f32, half),
+                )?;
+                Some((t, w.point_at((ray.origin.x + t * ray.direction.x) as f64)))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
+    /// Fraction of a sight line clear of walls and oriented furniture bounds.
+    /// Uses placement geometry even if a downloaded mesh is still loading.
+    pub fn clear_fraction(&self, project: &Project) -> f32 {
+        let wall = self.first_wall(project).map_or(1., |(t, _)| t.min(1.));
+        project
+            .furniture
+            .iter()
+            .filter_map(|item| {
+                let (bottom, top) = item.local_heights();
+                self.local(item.transform().to_matrix())
+                    .bounds(Vec3::new(-0.5, bottom, -0.5), Vec3::new(0.5, top, 0.5))
+            })
+            .fold(wall, f32::min)
+    }
+
+    fn mesh_hit<'a>(&self, entry: &'a crate::catalog::CatalogItem) -> Option<(f32, &'a str)> {
+        entry
+            .model
+            .iter()
+            .filter_map(|part| {
+                let t = part
+                    .indices
+                    .chunks_exact(3)
+                    .filter_map(|tri| {
+                        let p = |i: usize| Vec3::from_array(part.positions[tri[i] as usize]);
+                        self.triangle(p(0), p(1), p(2))
+                    })
+                    .min_by(f32::total_cmp)?;
+                Some((t, part.slot.as_str()))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
     pub fn pick(
         &self,
         project: &Project,
@@ -111,28 +170,40 @@ impl Ray {
         };
         for f in &project.furniture {
             let ray = self.local(f.transform().to_matrix());
-            let Some(t) = ray.bounds(Vec3::new(-0.5, 0., -0.5), Vec3::new(0.5, 1., 0.5)) else {
+            use crate::site::Kind;
+            let (bottom, top) = f.local_heights();
+            let Some(t) = ray.bounds(Vec3::new(-0.5, bottom, -0.5), Vec3::new(0.5, top, 0.5))
+            else {
                 continue;
             };
             if t >= nearest.0 {
                 continue;
             }
             let target = Selection::Furniture(f.id);
-            if let Some(entry) = catalog.get(&f.asset).filter(|e| !e.model.is_empty()) {
-                for part in &entry.model {
-                    let t = part
-                        .indices
-                        .chunks_exact(3)
-                        .filter_map(|tri| {
-                            let p = |i: usize| Vec3::from_array(part.positions[tri[i] as usize]);
-                            ray.triangle(p(0), p(1), p(2))
-                        })
-                        .fold(f32::INFINITY, f32::min);
-                    consider(&mut nearest, t, target, &part.slot);
+            if matches!(
+                f.site(),
+                Some(Kind::Tree | Kind::Hedge | Kind::Mound | Kind::Hollow)
+            ) {
+                consider(&mut nearest, t, target, "");
+            } else if let Some(entry) = catalog.get(&f.asset).filter(|e| !e.model.is_empty()) {
+                if let Some((distance, slot)) = ray.mesh_hit(entry) {
+                    consider(&mut nearest, distance, target, slot);
                 }
             } else if !f.asset.contains(':') {
-                scene::native_parts(f, |_, slot, _, pos, size| {
-                    if let Some(t) = ray.bounds(pos - size * 0.5, pos + size * 0.5) {
+                if f.site() == Some(Kind::Garden) {
+                    consider(&mut nearest, t, target, "soil");
+                }
+                scene::native_parts(f, |primitive, slot, _, pos, size| {
+                    let hit = if matches!(primitive, scene::Primitive::Handrail) {
+                        let local = ray.local(Mat4::from_rotation_translation(
+                            Quat::from_rotation_x(std::f32::consts::FRAC_PI_4),
+                            pos,
+                        ));
+                        local.bounds(-size * 0.5, size * 0.5)
+                    } else {
+                        ray.bounds(pos - size * 0.5, pos + size * 0.5)
+                    };
+                    if let Some(t) = hit {
                         consider(&mut nearest, t, target, slot);
                     }
                 });
@@ -164,6 +235,22 @@ impl Ray {
                     }
                 }
                 for o in openings {
+                    if let Some(entry) = o
+                        .model
+                        .as_ref()
+                        .and_then(|id| catalog.get(id))
+                        .filter(|e| !e.model.is_empty())
+                    {
+                        let local = self.local(o.fitted_model(w, entry).transform().to_matrix());
+                        if let Some(t) =
+                            local.bounds(Vec3::new(-0.5, 0., -0.5), Vec3::new(0.5, 1., 0.5))
+                            && t < nearest.0
+                        {
+                            let (distance, slot) = local.mesh_hit(entry).unwrap_or((t, ""));
+                            consider(&mut nearest, distance, Selection::Opening(o.id), slot);
+                        }
+                        continue;
+                    }
                     scene::opening_parts(o, w.thickness as f32, |slot, transform| {
                         if let Some(t) = ray
                             .local(transform.to_matrix())
@@ -180,7 +267,7 @@ impl Ray {
                 rooms
                     .iter()
                     .position(|r| r.contains(p))
-                    .map(|i| (Selection::Room(i), ""))
+                    .map(|i| (Selection::Room(i), crate::finishes::FLOOR))
             })
         })
     }

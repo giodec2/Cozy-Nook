@@ -20,7 +20,9 @@ pub struct Finish {
     #[serde(default)]
     pub sheen: Sheen,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
+)]
 pub enum Sheen {
     #[default]
     Natural,
@@ -221,6 +223,8 @@ fn named(key: &str, label: &str) -> Slot {
         name: label.into(),
     }
 }
+pub const FLOOR: &str = "floor";
+pub const CEILING: &str = "ceiling";
 pub const LEAF: &str = "leaf";
 pub const FRAME: &str = "frame";
 pub const HANDLE: &str = "handle";
@@ -230,6 +234,18 @@ pub const SIDE_B: &str = "side-b";
 fn material_name(name: &str) -> String {
     let s = name.trim().trim_end_matches(".001");
     let lower = s.to_lowercase();
+    if lower == "sillon_ref" {
+        return "Upholstery".into();
+    }
+    if lower.contains("fusta_llit") {
+        return "Bed frame".into();
+    }
+    if lower.contains("tela_lamp_tile") {
+        return "Lampshade".into();
+    }
+    if lower.contains("wooden_plate") {
+        return "Tabletop".into();
+    }
     if lower.contains("sobrecolchon") {
         return "Bedspread".into();
     }
@@ -252,6 +268,11 @@ fn material_name(name: &str) -> String {
 pub fn furniture_slots(entry: &CatalogItem) -> Vec<Slot> {
     if entry.model.is_empty() {
         let roles: &[(&str, &str)] = match entry.id.as_str() {
+            crate::building::STAIRS => &[
+                ("tread", "Steps"),
+                ("riser", "Risers"),
+                ("rail", "Handrails"),
+            ],
             "bed" => &[
                 (FRAME, "Bed frame"),
                 ("sheets", "Sheets"),
@@ -318,7 +339,7 @@ pub fn furniture_slots(entry: &CatalogItem) -> Vec<Slot> {
             });
         }
     }
-    if slots.len() == 1 {
+    if slots.len() == 1 && entry.opening_kind().is_none() {
         let name = entry.name.to_lowercase();
         let kind = entry.category.to_lowercase();
         let mut words = name
@@ -335,26 +356,51 @@ pub fn furniture_slots(entry: &CatalogItem) -> Vec<Slot> {
 pub fn slots(project: &Project, catalog: &Catalog, target: Selection) -> Vec<Slot> {
     match target {
         Selection::Wall(_) => vec![named(SIDE_A, "Wall face A"), named(SIDE_B, "Wall face B")],
-        Selection::Opening(id)
-            if project
-                .openings
-                .iter()
-                .any(|o| o.id == id && o.kind == OpeningKind::Door) =>
-        {
-            vec![
+        Selection::Opening(id) => match project.openings.iter().find(|o| o.id == id) {
+            Some(o) if o.model.is_some() => o
+                .model
+                .as_ref()
+                .and_then(|id| catalog.get(id))
+                .map(furniture_slots)
+                .unwrap_or_default(),
+            Some(o) if o.kind == OpeningKind::Door => vec![
                 named(LEAF, "Door panel"),
                 named(FRAME, "Door frame"),
                 named(HANDLE, "Handle"),
-            ]
-        }
+            ],
+            _ => vec![],
+        },
         Selection::Furniture(id) => project
             .furniture
             .iter()
             .find(|f| f.id == id)
-            .and_then(|f| catalog.get(&f.asset))
-            .map(furniture_slots)
+            .map(|f| {
+                if let Some(kind) = f.site() {
+                    use crate::site::Kind;
+                    let slots: &[(&str, &str)] = match kind {
+                        Kind::Garden => &[("border", "Timber edge"), ("soil", "Soil")],
+                        Kind::Fence => &[("posts", "Posts"), ("slats", "Slats")],
+                        Kind::Driveway | Kind::Patio => &[("paving", "Paving")],
+                        Kind::Pool => &[("coping", "Coping"), ("liner", "Pool liner")],
+                        Kind::Balcony => &[("railing", "Railing"), ("deck", "Deck")],
+                        _ => &[],
+                    };
+                    slots.iter().map(|(key, name)| named(key, name)).collect()
+                } else {
+                    let mut slots = catalog
+                        .get(&f.asset)
+                        .map(furniture_slots)
+                        .unwrap_or_default();
+                    if f.stairs
+                        .is_some_and(|s| s.rails == crate::building::Rails::None)
+                    {
+                        slots.retain(|slot| slot.key != "rail");
+                    }
+                    slots
+                }
+            })
             .unwrap_or_default(),
-        _ => vec![],
+        Selection::Room(_) => vec![named(FLOOR, "Floor"), named(CEILING, "Ceiling")],
     }
 }
 impl Project {
@@ -364,16 +410,40 @@ impl Project {
             Selection::Opening(id) => self
                 .openings
                 .iter()
-                .find(|v| v.id == id && v.kind == OpeningKind::Door)
+                .find(|v| v.id == id && (v.kind == OpeningKind::Door || v.model.is_some()))
                 .map(|v| &v.finishes),
             Selection::Furniture(id) => self
                 .furniture
                 .iter()
                 .find(|v| v.id == id)
                 .map(|v| &v.finishes),
-            _ => None,
+            Selection::Room(i) => self.style(self.faces().get(i)?).map(|s| &s.finishes),
         }
     }
+
+    pub fn room_style_mut(
+        &mut self,
+        room: &crate::model::RoomFace,
+        index: usize,
+    ) -> &mut crate::model::RoomStyle {
+        let i = self
+            .room_styles
+            .iter()
+            .position(|old| room.contains(old.anchor))
+            .unwrap_or_else(|| {
+                let floor = self.floor;
+                self.room_styles.push(crate::model::RoomStyle {
+                    anchor: room.interior(),
+                    name: format!("Room {}", index + 1),
+                    floor,
+                    ceiling: crate::model::default_ceiling_color(),
+                    finishes: Default::default(),
+                });
+                self.room_styles.len() - 1
+            });
+        &mut self.room_styles[i]
+    }
+
     pub fn paint(
         &mut self,
         which: Selection,
@@ -389,14 +459,21 @@ impl Project {
             Selection::Opening(id) => self
                 .openings
                 .iter_mut()
-                .find(|v| v.id == id && v.kind == OpeningKind::Door)
+                .find(|v| v.id == id && (v.kind == OpeningKind::Door || v.model.is_some()))
                 .map(|v| &mut v.finishes),
             Selection::Furniture(id) => self
                 .furniture
                 .iter_mut()
                 .find(|v| v.id == id)
                 .map(|v| &mut v.finishes),
-            _ => None,
+            Selection::Room(index) => {
+                let rooms = self.faces();
+                let room = rooms.get(index).ok_or("This room is no longer enclosed.")?;
+                if !matches!(slot, FLOOR | CEILING) {
+                    return Err("Choose the floor or ceiling.".into());
+                }
+                Some(&mut self.room_style_mut(room, index).finishes)
+            }
         }
         .ok_or("Select a paintable surface")?;
         if let Some(value) = value {
@@ -540,14 +617,63 @@ mod tests {
         );
     }
     #[test]
+    fn floor_and_ceiling_finishes_survive_copy_and_only_affect_the_target_room() {
+        let catalog = Catalog::default();
+        let mut editor = Editor::new(catalog.example());
+        let target = Selection::Room(0);
+        editor.select(Some(target));
+        let floor = Finish::natural("terracotta_floor_tiles");
+        let ceiling = Finish::natural("white_plaster_02");
+        assert!(editor.edit(|p| p.paint(target, FLOOR, Some(floor.clone()))));
+        assert!(editor.edit(|p| p.paint(target, CEILING, Some(ceiling.clone()))));
+        editor.undo();
+        assert_eq!(editor.selected, [target]);
+        assert_eq!(
+            editor.project.finishes(target).unwrap().get(FLOOR),
+            Some(&floor)
+        );
+        assert!(
+            editor
+                .project
+                .finishes(target)
+                .unwrap()
+                .get(CEILING)
+                .is_none()
+        );
+        editor.redo();
+        assert!(
+            editor
+                .project
+                .finishes(Selection::Room(1))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(editor.edit(|p| p.add_level(crate::model::NewLevel::Shell)));
+        assert!(editor.edit(|p| p.paint(target, FLOOR, None)));
+        assert!(
+            editor
+                .project
+                .finishes(target)
+                .unwrap()
+                .get(FLOOR)
+                .is_none()
+        );
+        editor.switch_level(0);
+        let reopened = Project::from_json_bytes(&editor.project.to_json_bytes().unwrap()).unwrap();
+        assert_eq!(reopened.finishes(target).unwrap().get(FLOOR), Some(&floor));
+        assert_eq!(
+            reopened.finishes(target).unwrap().get(CEILING),
+            Some(&ceiling)
+        );
+    }
+
+    #[test]
     fn clicks_identify_opposite_wall_faces_and_a_swung_door() {
-        let catalog = Catalog {
-            items: vec![],
-            generation: 0,
-        };
+        let catalog = Catalog::from_items(vec![]);
         let mut p = Project::default();
         let id = p.add_wall(Point::new(0., 0.), Point::new(4., 0.)).unwrap();
         let door = crate::model::Opening {
+            model: None,
             id: p.next_id(),
             kind: OpeningKind::Door,
             wall: id,
