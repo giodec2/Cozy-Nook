@@ -448,7 +448,7 @@ impl Catalog {
     }
 }
 
-fn read_archive(source: &Path) -> Result<Vec<u8>, String> {
+pub(crate) fn read_archive(source: &Path) -> Result<Vec<u8>, String> {
     let source =
         File::open(source).map_err(|error| format!("Could not read the library: {error}"))?;
     let mut bytes = Vec::new();
@@ -538,9 +538,8 @@ pub(crate) fn library_model_ids(path: &Path, hash: &str) -> Result<HashSet<Strin
     Ok(library.items.into_iter().map(|item| item.id).collect())
 }
 
-pub(crate) fn scopia_items(path: &Path, indexes: &[u32]) -> Result<ImportedLibrary, String> {
-    let source = File::open(path).map_err(|e| format!("Could not open Scopia: {e}"))?;
-    decode_source(BufReader::new(source), "scopia".into(), Some(indexes))
+pub(crate) fn scopia_items(bytes: &[u8], indexes: &[u32]) -> Result<ImportedLibrary, String> {
+    decode_source(Cursor::new(bytes), "scopia".into(), Some(indexes))
 }
 
 fn decode_source(

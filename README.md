@@ -1,19 +1,19 @@
-<h1 align="center"><img src="docs/images/cozy-nook.svg" alt="" width="34" height="34"> Cozy Nook</h1>
+<h1 align="center"><img src="docs/images/icon.png" alt="" width="54" height="54"> Cozy Nook</h1>
 
 <p align="center"><strong>A free, open-source 2D and 3D home planner for Windows and Linux.</strong><br>
 Draw to scale, try out real furniture models and see how the light falls in each room.</p>
 
 <p align="center">
-  <a href="https://github.com/giodec2/Cozy-Nook/releases/download/v1.0.0/cozy-nook-1.0.0-windows-x86_64.zip"><strong>Download for Windows</strong></a> &nbsp; · &nbsp;
-  <a href="https://github.com/giodec2/Cozy-Nook/releases/download/v1.0.0/cozy-nook-1.0.0-linux-x86_64.tar.gz"><strong>Download for Linux</strong></a> &nbsp; · &nbsp;
-  <a href="https://github.com/giodec2/Cozy-Nook/releases/tag/v1.0.0">1.0.0 release notes</a>
+  <a href="https://github.com/giodec2/Cozy-Nook/releases/download/v1.0.1/cozy-nook-1.0.1-windows-x86_64.zip"><strong>Download for Windows</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/giodec2/Cozy-Nook/releases/download/v1.0.1/cozy-nook-1.0.1-linux-x86_64.tar.gz"><strong>Download for Linux</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/giodec2/Cozy-Nook/releases/tag/v1.0.1">1.0.1 release notes</a>
 </p>
 
-[![Sunlit lounge in Juniper House, with an oak chair, a cream sofa and a herringbone floor. Download the 30-second film.](docs/images/juniper-lounge.webp)](https://github.com/giodec2/Cozy-Nook/releases/download/v1.0.0/Cozy-Nook-1.0.mp4)
+[![Sunlit lounge in Juniper House, with an oak chair, a cream sofa and a herringbone floor. Download the 30-second film.](docs/images/juniper-lounge.webp)](https://github.com/giodec2/Cozy-Nook/releases/download/v1.0.1/Cozy-Nook-1.0.mp4)
 
 <p align="center">
-  <a href="https://github.com/giodec2/Cozy-Nook/releases/download/v1.0.0/Cozy-Nook-1.0.mp4"><strong>▶ Get the 30-second film</strong> (MP4)</a> &nbsp; · &nbsp;
-  <a href="https://github.com/giodec2/Cozy-Nook/releases/download/v1.0.0/Juniper-House.nookbundle">Open this house in Cozy Nook</a> &nbsp; · &nbsp;
+  <a href="https://github.com/giodec2/Cozy-Nook/releases/download/v1.0.1/Cozy-Nook-1.0.mp4"><strong>▶ Get the 30-second film</strong> (MP4)</a> &nbsp; · &nbsp;
+  <a href="https://github.com/giodec2/Cozy-Nook/releases/download/v1.0.1/Juniper-House.nookbundle">Open this house in Cozy Nook</a> &nbsp; · &nbsp;
   <a href="examples/Juniper-House.pdf">See both floor plans</a>
 </p>
 
@@ -60,7 +60,7 @@ With both packages installed, the catalogue has **681 distinct entries**. [Packa
 
 The lounge at the top and the exterior above are two **Cozy Nook renders of the same editable project**. Juniper House has nine rooms across two floors, about 206 m² of floor space and 21 additional models packed with the plan.
 
-[Download Juniper House](https://github.com/giodec2/Cozy-Nook/releases/download/v1.0.0/Juniper-House.nookbundle), choose **Import project** and open the bundle. Under **Saved views**, switch between **Lounge** and **Garden**. Move the oak chair closer to the window or change the brick finish and compare the results.
+[Download Juniper House](https://github.com/giodec2/Cozy-Nook/releases/download/v1.0.1/Juniper-House.nookbundle), choose **Import project** and open the bundle. Under **Saved views**, switch between **Lounge** and **Garden**. Move the oak chair closer to the window or change the brick finish and compare the results.
 
 The live 3D view uses Bevy. To make a photo, install [Blender](https://www.blender.org/download/) 4.2 or newer and click **Render**. Cycles runs locally, with a CPU fallback when a supported GPU is unavailable. [Rendering and camera controls](docs/GUIDE.md#furniture-lighting-and-rendering)
 

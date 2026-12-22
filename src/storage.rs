@@ -386,8 +386,20 @@ fn unix_to_ymd_hms(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
     (year, m, d, hour, minute, second)
 }
 
+/// App-managed outputs must not follow a redirected renders or exports folder.
+pub(crate) fn ensure_output_dir(dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err(format!(
+            "Use a regular folder for {}. Links are not supported.",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
 pub fn next_render_path_in(renders_dir: &Path, project_name: &str) -> Result<PathBuf, String> {
-    fs::create_dir_all(renders_dir).map_err(|e| format!("Could not create renders folder: {e}"))?;
+    ensure_output_dir(renders_dir)?;
     let stem = sanitize_filename(project_name, "Cozy Nook");
     let (y, mo, d, h, mi, s) = unix_to_ymd_hms(now_unix());
     let base = format!("{stem}_{y:04}-{mo:02}-{d:02}_{h:02}-{mi:02}-{s:02}");
@@ -441,10 +453,36 @@ pub fn format_relative_time(updated_unix: u64) -> String {
     }
 }
 
-pub fn open_path(path: &Path) -> Result<(), String> {
-    if path.is_dir() {
-        let _ = fs::create_dir_all(path);
+fn check_render_target(dir: &Path, path: &Path) -> Result<(), String> {
+    ensure_output_dir(dir)?;
+    if !dir.is_absolute() {
+        return Err("The renders folder needs an absolute path.".into());
     }
+    if path == dir {
+        return Ok(());
+    }
+    if path.parent() != Some(dir)
+        || !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        || !path.symlink_metadata().is_ok_and(|m| m.is_file())
+    {
+        return Err("Choose a PNG file from the renders folder.".into());
+    }
+    let mut signature = [0; 8];
+    fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut signature))
+        .map_err(|e| format!("Cannot read render: {e}"))?;
+    if &signature != b"\x89PNG\r\n\x1a\n" {
+        return Err("This file is not a PNG image.".into());
+    }
+    Ok(())
+}
+
+pub fn open_render(image: Option<&Path>) -> Result<(), String> {
+    let dir = renders_dir()?;
+    let path = image.unwrap_or(&dir);
+    check_render_target(&dir, path)?;
     #[cfg(target_os = "linux")]
     let mut cmd = {
         let mut c = std::process::Command::new("xdg-open");
@@ -459,7 +497,11 @@ pub fn open_path(path: &Path) -> Result<(), String> {
     };
     #[cfg(target_os = "windows")]
     let mut cmd = {
-        let mut c = std::process::Command::new("explorer");
+        let windows = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .filter(|root| root.is_absolute())
+            .ok_or("Cannot locate Windows Explorer.")?;
+        let mut c = std::process::Command::new(windows.join("explorer.exe"));
         c.arg(path);
         c
     };
@@ -696,6 +738,38 @@ pub fn crop_preview_png(image: &bevy::prelude::Image) -> Result<Vec<u8>, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_gallery_pngs_and_their_folder_can_open_externally() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("renders");
+        check_render_target(&dir, &dir).unwrap();
+        let png = dir.join("day.png");
+        RgbaImage::new(1, 1).save(&png).unwrap();
+        check_render_target(&dir, &png).unwrap();
+        for other in [home.path().join("outside.png"), dir.join("notes.txt")] {
+            fs::copy(&png, &other).unwrap();
+            assert!(check_render_target(&dir, &other).is_err());
+        }
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.png");
+            std::os::unix::fs::symlink(&png, &link).unwrap();
+            assert!(check_render_target(&dir, &link).is_err());
+        }
+        fs::write(&png, b"wrong contents").unwrap();
+        assert!(check_render_target(&dir, &png).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_cannot_redirect_the_render_gallery() {
+        let home = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let renders = home.path().join("renders");
+        std::os::unix::fs::symlink(elsewhere.path(), &renders).unwrap();
+        assert!(next_render_path_in(&renders, "Kitchen").is_err());
+    }
 
     #[test]
     fn simultaneous_copies_and_extension_changes_protect_existing_files() {

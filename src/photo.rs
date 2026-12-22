@@ -375,6 +375,51 @@ fn snapshot(
     Ok(scene)
 }
 
+// Keep the original absolute path. Launchers such as /snap/bin/blender
+// dispatch on their symlink name and would break if we canonicalised it.
+fn blender_executable(
+    override_path: Option<PathBuf>,
+    search: Option<&std::ffi::OsStr>,
+) -> Result<PathBuf, String> {
+    let executable = |path: &Path| {
+        let Ok(meta) = path.metadata() else {
+            return false;
+        };
+        if !path.is_absolute() || !meta.is_file() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            meta.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(windows)]
+        {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        }
+    };
+    if let Some(path) = override_path {
+        return executable(&path).then_some(path).ok_or_else(|| {
+            "Set COZY_NOOK_BLENDER to the absolute path of a trusted Blender executable.".into()
+        });
+    }
+    let name = if cfg!(windows) {
+        "blender.exe"
+    } else {
+        "blender"
+    };
+    search
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|path| executable(path))
+        .ok_or_else(|| {
+            "Install Blender 4.2+ on PATH or set COZY_NOOK_BLENDER to its absolute path.".into()
+        })
+}
+
 fn render(
     scene: Snapshot,
     path: &Path,
@@ -382,6 +427,10 @@ fn render(
     progress: &Mutex<Progress>,
 ) -> Result<RenderReport, String> {
     let started = Instant::now();
+    let blender_path = blender_executable(
+        std::env::var_os("COZY_NOOK_BLENDER").map(PathBuf::from),
+        std::env::var_os("PATH").as_deref(),
+    )?;
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let dir = tmp.path();
     let file = fs::File::create(dir.join("scene.json")).map_err(|e| e.to_string())?;
@@ -417,8 +466,7 @@ fn render(
     fs::write(&script, include_bytes!("../assets/render/cycles.py")).map_err(|e| e.to_string())?;
     let log = dir.join("blender.log");
     let out = fs::File::create(&log).map_err(|e| e.to_string())?;
-    let mut cmd =
-        Command::new(std::env::var_os("COZY_NOOK_BLENDER").unwrap_or_else(|| "blender".into()));
+    let mut cmd = Command::new(blender_path);
     #[cfg(target_os = "linux")]
     if let Some(ld_path) = augmented_linux_hip_library_path() {
         cmd.env("LD_LIBRARY_PATH", ld_path);
@@ -815,6 +863,33 @@ mod tests {
             &Mutex::default(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn blender_requires_an_explicit_trusted_search_location() {
+        let tmp = tempfile::tempdir().unwrap();
+        let name = if cfg!(windows) {
+            "blender.exe"
+        } else {
+            "blender"
+        };
+        let binary = tmp.path().join(name);
+        fs::write(&binary, b"fixture").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert!(blender_executable(Some(binary.clone()), None).is_err());
+            fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let search = Some(tmp.path().as_os_str());
+        assert!(blender_executable(Some(name.into()), search).is_err());
+        assert!(blender_executable(Some(tmp.path().to_owned()), search).is_err());
+        assert!(blender_executable(None, Some(std::ffi::OsStr::new("."))).is_err());
+        assert_eq!(blender_executable(None, search).unwrap(), binary);
+        assert_eq!(
+            blender_executable(Some(binary.clone()), None).unwrap(),
+            binary
+        );
     }
 
     #[test]

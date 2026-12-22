@@ -46,6 +46,12 @@ use bevy_egui::{EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass, PrimaryE
 
 use editor::{Action, Editor, Screen};
 
+static APP_ICON: std::sync::LazyLock<image::RgbaImage> = std::sync::LazyLock::new(|| {
+    image::load_from_memory(include_bytes!("../docs/images/icon.png"))
+        .expect("bundled Reading Nook icon")
+        .into_rgba8()
+});
+
 fn main() {
     if let Some(flag) = std::env::args_os().nth(1)
         && (flag == "--mcp" || flag == "--mcp-headless")
@@ -94,6 +100,7 @@ fn main() {
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Cozy Nook — Floor planner".into(),
+                name: Some("cozy-nook".into()),
                 resolution: (1440, 920).into(),
                 resize_constraints: bevy::window::WindowResizeConstraints {
                     min_width: 960.0,
@@ -122,7 +129,7 @@ fn main() {
         )
         // Apply MCP actions before the scene synchronises and photo snapshots are taken.
         .add_systems(PreUpdate, mcp::poll)
-        .add_systems(Startup, setup_desktop)
+        .add_systems(Startup, (setup_desktop, set_window_icon))
         .add_plugins(scene::ScenePlugin)
         .init_resource::<photo::PhotoJob>()
         .init_resource::<library_browser::LibraryBrowser>()
@@ -131,6 +138,18 @@ fn main() {
         .add_systems(EguiPrimaryContextPass, ui::draw)
         .add_systems(Update, handle_window_close)
         .run();
+}
+
+fn set_window_icon(
+    _main_thread: bevy::ecs::system::NonSendMarker,
+    primary: Single<Entity, With<bevy::window::PrimaryWindow>>,
+) {
+    bevy::winit::WINIT_WINDOWS.with_borrow(|windows| {
+        if let Some(window) = windows.get_window(*primary) {
+            let icon = image::imageops::thumbnail(&*APP_ICON, 128, 128);
+            window.set_window_icon(winit::window::Icon::from_rgba(icon.into_raw(), 128, 128).ok());
+        }
+    });
 }
 
 fn setup_desktop(

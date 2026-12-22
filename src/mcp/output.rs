@@ -166,7 +166,7 @@ impl Session<'_> {
         self.check_revision(args.expected_revision)?;
         let p = &self.editor.project;
         let folder = storage::app_data_dir()?.join("exports");
-        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        storage::ensure_output_dir(&folder)?;
         let ext = match args.format {
             Format::Nook => "nook",
             Format::Pdf => "pdf",

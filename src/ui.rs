@@ -41,8 +41,23 @@ pub(crate) fn serif() -> FontFamily {
     FontFamily::Name("editorial".into())
 }
 
-pub(crate) fn draw_home_glyph(painter: &Painter, rect: Rect, color: Color32) {
-    glyph(painter, rect, Icon::Home, color);
+pub(crate) fn draw_logo(ui: &Ui, rect: Rect) {
+    let id = egui::Id::new("reading-nook");
+    let texture = ui
+        .ctx()
+        .data(|d| d.get_temp::<egui::TextureHandle>(id))
+        .unwrap_or_else(|| {
+            let pixels = image::imageops::thumbnail(&*crate::APP_ICON, 96, 96);
+            let image = egui::ColorImage::from_rgba_unmultiplied([96, 96], pixels.as_raw());
+            let texture =
+                ui.ctx()
+                    .load_texture("Reading Nook", image, egui::TextureOptions::LINEAR);
+            ui.ctx().data_mut(|d| d.insert_temp(id, texture.clone()));
+            texture
+        });
+    egui::Image::new(&texture)
+        .corner_radius(10)
+        .paint_at(ui, rect);
 }
 
 #[allow(clippy::too_many_arguments)]

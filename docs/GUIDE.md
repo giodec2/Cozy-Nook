@@ -75,7 +75,11 @@ In **3D** or **House**, pick a frame ratio, adjust the lens and exposure, then a
 
 **Render** sends the current view to local Blender Cycles and saves a PNG in the renders gallery. The quality control beside it offers Draft (960 px), Fine (1600 px), Print (2400 px, default) and Ultra (3200 px). It also includes **Render & save as…** and a quick viewport PNG. Follow the sample count and estimated time when Blender reports them, or cancel the job. The app can browse renders while offline.
 
-Use Blender 4.2 or newer. Supply `blender` on `PATH` or set `COZY_NOOK_BLENDER` to the executable. Blender chooses a supported GPU when available and otherwise uses the CPU. Daylight, sky, lamp sources, glass, water and materials come from the project. Real-time shading and the path-traced result can look different.
+Use Blender 4.2 or newer. Put its installation directory on `PATH` or set `COZY_NOOK_BLENDER` to the absolute path of a trusted executable. An invalid override stops the render. Discovery skips relative directories. Cozy Nook launches Blender directly with factory settings, automatic script execution disabled and its own bundled render script. You control which Blender installation runs.
+
+Blender chooses a supported GPU when available and otherwise uses the CPU. Daylight, sky, lamp sources, glass, water and materials come from the project. Real-time shading and the path-traced result can look different.
+
+**Open full size** opens PNG files directly inside the renders folder. Keep the renders and MCP exports folders as ordinary directories. To put a render elsewhere, use **Render & save as…**.
 
 ## Painting surfaces
 

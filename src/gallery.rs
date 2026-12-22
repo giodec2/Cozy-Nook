@@ -78,7 +78,7 @@ impl Gallery {
             ..Self::default()
         };
         let result = storage::renders_dir().and_then(|dir| {
-            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            storage::ensure_output_dir(&dir)?;
             images_in(&dir)
         });
         match result {
@@ -165,13 +165,13 @@ impl Gallery {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 close = ui.button("Done").clicked();
                 if ui.button("Open folder").clicked()
-                    && let Err(e) = storage::renders_dir().and_then(|p| storage::open_path(&p))
+                    && let Err(e) = storage::open_render(None)
                 {
                     self.error = Some(e);
                 }
                 if let Some(file) = self.files.get(self.index)
                     && ui.button("Open full size").clicked()
-                    && let Err(e) = storage::open_path(&file.path)
+                    && let Err(e) = storage::open_render(Some(&file.path))
                 {
                     self.error = Some(e);
                 }

@@ -14,6 +14,8 @@ Three principles guide product decisions.
 
 ## Where the project stands
 
+[Version 1.0.1](https://github.com/giodec2/Cozy-Nook/releases/tag/v1.0.1) adopts the Reading Nook icon, updates ZIP and JSON handling and checks cached furniture, local sessions, Blender discovery and gallery paths. See [evaluation notes](docs/EVALUATION.md) for the release checks and the guarded RustSec exception. The [Rustyard submission](https://github.com/rustyardorg/rustyard/pull/446) uses the desktop release archives.
+
 [Version 1.0.0](https://github.com/giodec2/Cozy-Nook/releases/tag/v1.0.0) brings multiple floors, roofs, landscaping, print, project recovery, offline rendering and the optional MCP interface together. [The first public beta](https://github.com/giodec2/Cozy-Nook/releases/tag/v0.6.0-beta.1) introduced Rust desktop builds for Linux and Windows. The 0.7.0 work added Projects, bundle sharing, practical lamps, ceilings, trim, exterior grounds and the Cycles day and night lighting system.
 
 Start with [the user guide](docs/GUIDE.md) and [the evaluation walkthrough](docs/EVALUATION.md). **Linden House** is a two-storey example made with bundled models. It is reproducible from [the starter scene](src/samples.rs). Open **House** to see the exterior, then **Saved views → Upstairs** to edit the bedroom at eye level.

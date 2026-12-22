@@ -1,4 +1,4 @@
-# Trying Cozy Nook 1.0.0
+# Trying Cozy Nook 1.0.1
 
 Keep an untouched copy of any existing plan you want to open in an earlier release. The starter scenes use bundled models and need no downloads. Blender is optional for editing.
 
@@ -13,6 +13,12 @@ Keep an untouched copy of any existing plan you want to open in an earlier relea
 The original Linden House covers about 43.0 m² downstairs and 39.4 m² upstairs. The difference is the stair opening. Dimensions are measured inside the room. Outer dimension lines show the outside wall footprint. Print the PDF at 100% and check the scale bar on each sheet.
 
 [Grounds and roof in House view](images/linden-house.webp) · [Upstairs landing and measured area](images/linden-floor.webp)
+
+## 1.0.1 regression checks
+
+The Linux release passed 119 standard tests and three opt-in tests across separate runs. The latter downloaded and reopened both packages and generated six Cycles stills. The headless MCP client placed all 681 catalogue entries. A separate live desktop session checked the icon, read-only access, editing, a GPU render, file exports and disconnect.
+
+The [RustSec workflow](https://github.com/giodec2/Cozy-Nook/blob/main/.github/workflows/security.yml) runs on dependency changes and weekly. Run `bash scripts/audit.sh` from the source checkout with cargo-audit installed. An unfiltered audit still reports RUSTSEC-2026-0344 because bevy_egui enables the optional Rust decoder. Bevy 0.18.1 compiles out its call when the C backend is enabled. The script checks this dependency path on Linux and Windows before applying the exception. Revisit it on engine updates.
 
 ## MCP checks on 16 December 2026
 

@@ -124,12 +124,7 @@ pub(crate) fn draw(
         .show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
                 let (logo, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-                ui.painter().rect_filled(logo, 10, INK);
-                crate::ui::draw_home_glyph(
-                    ui.painter(),
-                    logo.shrink(8.5),
-                    Color32::from_rgb(222, 237, 211),
-                );
+                crate::ui::draw_logo(ui, logo);
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;

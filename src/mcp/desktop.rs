@@ -52,6 +52,42 @@ fn endpoint(secret: &[u8; 32]) -> String {
     format!("cozy-nook-{:x}", Sha256::digest(secret))
 }
 
+#[cfg(unix)]
+fn check_peer(stream: &Stream) -> io::Result<()> {
+    if stream.peer_creds()?.euid() != Some(rustix::process::geteuid().as_raw()) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
+fn read_session(path: &std::path::Path) -> Result<[u8; 32], String> {
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
+    }
+    let mut file = options.open(path).map_err(|_| NOT_CONNECTED)?;
+    let meta = file.metadata().map_err(|_| NOT_CONNECTED)?;
+    if !meta.is_file() || meta.len() != 32 {
+        return Err(NOT_CONNECTED.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o077 != 0 {
+            return Err(
+                "The MCP session file must be private. Disable and re-enable AI connection.".into(),
+            );
+        }
+    }
+    let mut secret = [0; 32];
+    std::io::Read::read_exact(&mut file, &mut secret).map_err(|_| NOT_CONNECTED)?;
+    Ok(secret)
+}
+
 async fn read_frame(stream: &mut Stream, limit: usize) -> io::Result<Vec<u8>> {
     let len = stream.read_u32().await? as usize;
     if len > limit {
@@ -76,8 +112,10 @@ async fn handle(
     tx: &mpsc::Sender<Pending>,
     ctx: &egui::Context,
 ) -> io::Result<()> {
+    #[cfg(unix)]
+    check_peer(&stream)?;
     let mut token = [0; 32];
-    stream.read_exact(&mut token).await?;
+    timeout(Duration::from_secs(3), stream.read_exact(&mut token)).await??;
     if &token != secret {
         return Ok(());
     }
@@ -152,12 +190,7 @@ impl Connection {
 
 pub(super) async fn forward(request: Request) -> Reply {
     let path = storage::app_data_dir()?.join(SESSION);
-    let mut secret = [0; 32];
-    std::io::Read::read_exact(
-        &mut fs::File::open(path).map_err(|_| NOT_CONNECTED)?,
-        &mut secret,
-    )
-    .map_err(|_| NOT_CONNECTED)?;
+    let secret = read_session(&path)?;
     let bytes = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
     if bytes.len() > MAX_REQUEST {
         return Err("Use a smaller batch (maximum 512 KiB).".into());
@@ -167,6 +200,8 @@ pub(super) async fn forward(request: Request) -> Reply {
             .to_ns_name::<GenericNamespaced>()
             .map_err(|e| e.to_string())?;
         let mut stream = Stream::connect(name).await.map_err(|_| NOT_CONNECTED)?;
+        #[cfg(unix)]
+        check_peer(&stream).map_err(|_| NOT_CONNECTED)?;
         stream.write_all(&secret).await.map_err(|_| NOT_CONNECTED)?;
         write_frame(&mut stream, &bytes)
             .await
@@ -178,6 +213,23 @@ pub(super) async fn forward(request: Request) -> Reply {
     })
     .await
     .map_err(|_| "Editor timeout. Check get_state before retrying.")?
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn desktop_session_requires_an_intact_private_file() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(SESSION);
+    let link = dir.path().join("link");
+    storage::atomic_write(dir.path(), &path, &[42; 32]).unwrap();
+    assert_eq!(read_session(&path).unwrap(), [42; 32]);
+    symlink(&path, &link).unwrap();
+    assert!(read_session(&link).is_err());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(read_session(&path).is_err());
+    storage::atomic_write(dir.path(), &path, &[42; 33]).unwrap();
+    assert!(read_session(&path).is_err());
 }
 
 pub(crate) fn poll(

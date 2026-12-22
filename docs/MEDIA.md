@@ -1,6 +1,6 @@
 # Juniper House and the launch film
 
-[Film · 30 seconds · MP4](https://github.com/giodec2/Cozy-Nook/releases/download/v1.0.0/Cozy-Nook-1.0.mp4) · [Editable house](https://github.com/giodec2/Cozy-Nook/releases/download/v1.0.0/Juniper-House.nookbundle) · [Two-page floor plan](../examples/Juniper-House.pdf)
+[Film · 30 seconds · MP4](https://github.com/giodec2/Cozy-Nook/releases/download/v1.0.1/Cozy-Nook-1.0.mp4) · [Editable house](https://github.com/giodec2/Cozy-Nook/releases/download/v1.0.1/Juniper-House.nookbundle) · [Two-page floor plan](../examples/Juniper-House.pdf)
 
 ## How we made it
 
@@ -11,6 +11,8 @@ The opening chair, garden orbit and closing lounge use Juniper House geometry, f
 [2D editor](images/juniper-plan.webp) · [3D editor](images/juniper-3d.webp) · [Lounge render](images/juniper-lounge.webp) · [Garden render](images/juniper-garden.webp)
 
 ## Model and artwork credits
+
+The [Reading Nook icon](images/icon.png) is an AI-generated illustration selected for Cozy Nook. The launch film and screenshots show the earlier 1.0.0 house symbol.
 
 **Scopia Visual Interfaces Systems** created the Scopia 1.9.3 models, distributed through [Sweet Home 3D](https://www.sweethome3d.com/import-models/) under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). The example uses Scopia furniture, doors, lighting, plants, appliances and bathroom fixtures. The bundle repackages the additional models used by this project. The renderings show the models positioned, scaled, lit and finished in the house. [Scopia attribution](../assets/scopia/ATTRIBUTION.md)
 

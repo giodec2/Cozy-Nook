@@ -1,5 +1,5 @@
 //! Project commands, view selection, rendering and persistent status controls.
-use super::{ACCENT, ERROR, INK, Icon, MUTED, TINT, WHITE, caption, glyph, metres, serif};
+use super::{ACCENT, ERROR, INK, MUTED, TINT, WHITE, caption, metres, serif};
 use crate::{
     catalog::Catalog,
     editor::{Action, Editor, Tool},
@@ -119,10 +119,7 @@ fn render_menu(
     };
     if folder_resp.clicked() {
         ui.close();
-        if let Err(e) = crate::storage::renders_dir().and_then(|d| {
-            let _ = std::fs::create_dir_all(&d);
-            crate::storage::open_path(&d)
-        }) {
+        if let Err(e) = crate::storage::open_render(None) {
             editor.notify(e, true);
         }
     }
@@ -194,14 +191,15 @@ fn render_button(
 
 fn brand(ui: &mut Ui, editor: &mut Editor, catalog: &mut Catalog, compact: bool) {
     let (logo, logo_resp) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::click());
-    ui.painter()
-        .rect_filled(logo, 10, if logo_resp.hovered() { ACCENT } else { INK });
-    glyph(
-        ui.painter(),
-        logo.shrink(8.0),
-        Icon::Home,
-        Color32::from_rgb(222, 237, 211),
-    );
+    super::draw_logo(ui, logo);
+    if logo_resp.hovered() {
+        ui.painter().rect_stroke(
+            logo,
+            10,
+            Stroke::new(1.5, ACCENT),
+            egui::StrokeKind::Outside,
+        );
+    }
     if logo_resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Back to all projects")

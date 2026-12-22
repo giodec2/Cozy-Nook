@@ -325,10 +325,11 @@ fn write_bundle(
     }
 
     if !extras.is_empty() {
-        let mut sources = vec![
+        let full_libraries = [
             libraries_dir.join("packages/scopia-1.9.3/source.sh3f"),
             libraries_dir.join(format!("{}.sh3f", crate::packages::SCOPIA_HASH)),
         ];
+        let mut sources = full_libraries.to_vec();
         if let Ok(entries) = fs::read_dir(libraries_dir) {
             sources.extend(entries.flatten().map(|e| e.path()).filter(|p| {
                 p.file_name()
@@ -344,11 +345,16 @@ fn write_bundle(
             if !path.is_file() {
                 continue;
             }
+            let source = if full_libraries.contains(&path) {
+                crate::packages::read_scopia(&path)?
+            } else {
+                catalog::read_archive(&path)?
+            };
             let wanted: Vec<_> = extras.iter().copied().collect();
             // The same batch size as the lazy package loader keeps each SH3F decodable.
             for indices in wanted.chunks(8) {
                 progress.check_cancelled()?;
-                let (bytes, included) = subset_sh3f(&path, indices)?;
+                let (bytes, included) = subset_sh3f(&source, indices)?;
                 if included.is_empty() {
                     continue;
                 }
@@ -476,10 +482,13 @@ fn read_bundle(
     };
     let mut staged = StagedAssets::default();
 
-    let asset_names: Vec<String> = (0..zip.len())
-        .filter_map(|i| zip.by_index(i).ok().map(|f| f.name().to_owned()))
-        .filter(|name| name.starts_with("assets/") && !name.ends_with('/'))
-        .collect();
+    let mut asset_names = Vec::new();
+    for name in zip.file_names() {
+        let name = name.map_err(|e| format!("Invalid filename in bundle: {e}"))?;
+        if name.starts_with("assets/") && !name.ends_with('/') {
+            asset_names.push(name.into_owned());
+        }
+    }
 
     let mut libraries = Vec::new();
     let mut installed_assets = 0usize;
@@ -632,9 +641,8 @@ fn valid_filename(name: &str) -> bool {
 
 /// Extract only the requested catalog indices (and their OBJ/MTL/textures/icons) from an `.sh3f`
 /// archive into a compact standalone `.sh3f` byte vector.
-fn subset_sh3f(source_path: &Path, indices: &[u32]) -> Result<(Vec<u8>, HashSet<u32>), String> {
-    let file = File::open(source_path).map_err(|e| format!("Could not open archive: {e}"))?;
-    let src = catalog::ArchiveAssets::new(file)?;
+fn subset_sh3f(source: &[u8], indices: &[u32]) -> Result<(Vec<u8>, HashSet<u32>), String> {
+    let src = catalog::ArchiveAssets::new(Cursor::new(source))?;
     let props_bytes = src.read("PluginFurnitureCatalog.properties", 8 * 1024 * 1024)?;
     let props = java_properties::read(Cursor::new(&props_bytes))
         .map_err(|e| format!("Could not read catalog properties: {e}"))?;

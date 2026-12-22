@@ -70,7 +70,11 @@ static THUMBS: LazyLock<HashMap<String, Vec<u8>>> = LazyLock::new(|| {
     let mut thumbs = HashMap::new();
     for i in 0..zip.len() {
         let mut f = zip.by_index(i).expect("thumbnail");
-        let id = f.name().trim_end_matches(".jpg").replace('/', ":");
+        let id = f
+            .name()
+            .expect("bundled thumbnail name")
+            .trim_end_matches(".jpg")
+            .replace('/', ":");
         let mut bytes = Vec::new();
         f.read_to_end(&mut bytes).expect("thumbnail bytes");
         thumbs.insert(id, bytes);
@@ -305,6 +309,16 @@ fn download(
 }
 
 const SCOPIA_BYTES: u64 = 74_496_690;
+
+/// Verify the same bytes we decode, once per background load or export.
+pub(crate) fn read_scopia(path: &Path) -> Result<Vec<u8>> {
+    let data = read_limited(path, SCOPIA_BYTES)?;
+    if data.len() as u64 != SCOPIA_BYTES || format!("{:x}", Sha256::digest(&data)) != SCOPIA_HASH {
+        return Err("Scopia library checksum mismatch. Restore the package and try again.".into());
+    }
+    Ok(data)
+}
+
 fn install_archive(
     dir: &Path,
     source: &Source,
@@ -507,10 +521,17 @@ pub fn load_models(
             continue;
         }
         if pack.archive.is_some() {
+            let archive = match read_scopia(&dir.join("source.sh3f")) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    result.extend(wanted.iter().map(|p| (p.id.clone(), Err(e.clone()))));
+                    continue;
+                }
+            };
             // Each batch has its own decoder budget. A single corrupt entry does not hide its peers.
             for batch in wanted.chunks(8) {
                 let indexes: Vec<_> = batch.iter().filter_map(|p| p.key().parse().ok()).collect();
-                match catalog::scopia_items(&dir.join("source.sh3f"), &indexes) {
+                match catalog::scopia_items(&archive, &indexes) {
                     Ok(lib) => {
                         let mut meshes: HashMap<_, _> =
                             lib.items.into_iter().map(|i| (i.id, i.model)).collect();
@@ -549,6 +570,23 @@ pub fn load_models(
 mod tests {
     use super::*;
     use crate::catalog::Catalog;
+
+    #[test]
+    fn a_substituted_catalogue_cannot_supply_installed_scopia_models() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(&PACKS[0].key);
+        fs::create_dir(&dir).unwrap();
+        // A valid but different library with matching model numbers.
+        fs::write(
+            dir.join("source.sh3f"),
+            include_bytes!("../assets/scopia/interiors.sh3f"),
+        )
+        .unwrap();
+        let ids = catalog::bundled_scopia_ids();
+        let results = load_models(tmp.path(), &ids);
+        assert_eq!(results.len(), ids.len());
+        assert!(results.iter().all(|(_, result)| result.is_err()));
+    }
 
     #[test]
     fn registry_has_unique_placeable_entries_with_previews() {
