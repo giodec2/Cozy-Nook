@@ -9,6 +9,10 @@ Draw to scale, try out real furniture models and see how the light falls in each
   <a href="https://github.com/giodec2/Cozy-Nook/releases/tag/v1.0.1">1.0.1 release notes</a>
 </p>
 
+<p align="center">
+  <a href="https://rustyard.store/apps/cozy-nook/"><img src="https://rustyard.store/badge.svg" alt="Listed on Rustyard"></a>
+</p>
+
 [![Sunlit lounge in Juniper House, with an oak chair, a cream sofa and a herringbone floor. Download the 30-second film.](docs/images/juniper-lounge.webp)](https://github.com/giodec2/Cozy-Nook/releases/download/v1.0.1/Cozy-Nook-1.0.mp4)
 
 <p align="center">
